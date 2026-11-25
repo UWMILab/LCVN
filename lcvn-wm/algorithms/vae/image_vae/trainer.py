@@ -54,7 +54,7 @@ class ImageVAETrainer(pl.LightningModule):
         self.fid_model = None
 
     def init_from_ckpt(self, path, ignore_keys=list()):
-        sd = torch.load(path, map_location="cpu")["state_dict"]
+        sd = torch.load(path, map_location="cpu", weights_only=False)["state_dict"]
         keys = list(sd.keys())
         for k in keys:
             for ik in ignore_keys:
@@ -121,22 +121,25 @@ class ImageVAETrainer(pl.LightningModule):
             on_epoch=False,
         )
 
-        # Warm-up: at the beginning of training / after GAN loss starts being used
-        # compute lr_scale
-        should_warmup, lr_scale = False, 1.0
+        # Warm-up: initial AE warmup at start; at disc_start, warm up discriminator
+        # only so the autoencoder LR does not get reset to 0 mid-training.
+        ae_lr_scale = 1.0
+        disc_lr_scale = 1.0
         if self.global_step < self.warmup_steps:
-            should_warmup = True
-            lr_scale = float(self.global_step + 1) / self.warmup_steps
+            ae_lr_scale = max(1e-3, min(1.0, float(self.global_step + 1) / self.warmup_steps))
+            disc_lr_scale = ae_lr_scale
         elif (
             self.global_step >= self.cfg.lossconfig.disc_start - 1
             and self.global_step < self.cfg.lossconfig.disc_start + self.warmup_steps
         ):
-            should_warmup = True
-            lr_scale = (
-                float(self.global_step - self.cfg.lossconfig.disc_start + 1)
-                / self.warmup_steps
+            disc_lr_scale = max(
+                1e-3,
+                min(
+                    1.0,
+                    float(self.global_step - self.cfg.lossconfig.disc_start + 1)
+                    / self.warmup_steps,
+                ),
             )
-        lr_scale = min(1.0, lr_scale)
 
         # Optimize the autoencoder
 
@@ -152,8 +155,7 @@ class ImageVAETrainer(pl.LightningModule):
         opt_ae.zero_grad()
         self.manual_backward(aeloss)
         self.clip_gradients(opt_ae, gradient_clip_val=self.gradient_clip_val)
-        if should_warmup:
-            opt_ae = warmup(opt_ae, self.learning_rate, lr_scale)
+        opt_ae = warmup(opt_ae, self.learning_rate, ae_lr_scale)
         opt_ae.step()
 
         log_loss(
@@ -177,8 +179,7 @@ class ImageVAETrainer(pl.LightningModule):
         opt_disc.zero_grad()
         self.manual_backward(discloss)
         self.clip_gradients(opt_disc, gradient_clip_val=self.gradient_clip_val)
-        if should_warmup:
-            opt_disc = warmup(opt_disc, self.learning_rate, lr_scale)
+        opt_disc = warmup(opt_disc, self.learning_rate, disc_lr_scale)
         opt_disc.step()
 
         log_loss(
@@ -227,7 +228,7 @@ class ImageVAETrainer(pl.LightningModule):
                 lambda x: rearrange(x, "(b t) c h w -> t b c h w", b=batch_size)
                 .contiguous()
                 .detach(),
-                (batch, reconstructions),
+                (reconstructions, batch),
             ),
             fid_model=self.fid_model,
         )
