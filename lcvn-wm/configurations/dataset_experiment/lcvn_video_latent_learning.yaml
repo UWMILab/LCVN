@@ -35,7 +35,7 @@ experiment:
     checkpointing:
       every_n_train_steps: 10000
       save_last: "link"
-      save_top_k: -1
+      save_top_k: 1
       monitor: null
       filename: "{epoch:02d}-{step}"
     data:

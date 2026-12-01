@@ -37,7 +37,7 @@ experiment:
     optim:
       gradient_clip_val: 1.0
     checkpointing:
-      save_top_k: -1
+      save_top_k: 1
     data:
       shuffle: true
   validation:
