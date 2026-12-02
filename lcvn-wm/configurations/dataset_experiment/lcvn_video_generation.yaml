@@ -4,7 +4,7 @@
 # full-dataset hyperparameters calibrated for 4x A100 80GB (Global BS = 48).
 # Note: 86,439 training trajectories / 48 = 1,801 steps/epoch -> 180,100 steps for 100 epochs.
 # If running on 8 GPUs (Global BS = 96, 901 steps/epoch), override:
-#   algorithm.lr_scheduler.num_training_steps=90100 experiment.training.lr=8e-4
+#   algorithm.lr_scheduler.num_training_steps=90100 experiment.training.lr=1.5e-4
 
 dataset:
   subdataset_size: null
@@ -19,8 +19,9 @@ algorithm:
     linear_hidden_dim: 1144
     angular_hidden_dim: 1144
     dt_hidden_dim: 8
+  optimizer_beta: [0.9, 0.95]
   lr_scheduler:
-    num_warmup_steps: 10000
+    num_warmup_steps: 5000
     num_training_steps: 180100
 
 wandb:
@@ -30,9 +31,13 @@ experiment:
   reload_dataloaders_every_n_epochs: 0
   training:
     precision: bf16-mixed
-    lr: 6e-4
+    lr: 1e-4
     batch_size: 12
     max_epochs: 100
+    optim:
+      gradient_clip_val: 1.0
+    checkpointing:
+      save_top_k: 1
     data:
       shuffle: true
   validation:

@@ -1,4 +1,11 @@
 # @package _global_
+# Paper-aligned ImageVAE (AutoencoderKL f=8) training config for LCVN on 4x A100 80GB.
+# Effective image batch = 4 GPUs * batch_size(8) * max_frames(2) = 64 images/step.
+# Dual GAN optimizers increment global_step by 2 per batch, so
+# max_steps=80000 = 40,000 batches (~2.56M frames, ~14.8 epochs):
+#   - 0..4,000 global_steps (2k batches): AE warmup
+#   - 4,000..30,000 global_steps (13k batches): pure L1 + LPIPS + KL reconstruction
+#   - 30,001..80,000 global_steps (25k batches): AE + PatchGAN discriminator refinement
 
 dataset:
   resolution: 256
@@ -11,16 +18,35 @@ dataset:
   external_cond_dim: 0
   subdataset_size: null
 
+algorithm:
+  warmup_steps: 4000
+  gradient_clip_val: 1.0
+  lossconfig:
+    disc_start: 30001
+    kl_weight: 0.000001
+    disc_weight: 0.5
+
 experiment:
   training:
+    lr: 1.5e-4
     precision: 32-true
     batch_size: 8
-    max_steps: 50000
+    max_steps: 80000
+    checkpointing:
+      every_n_train_steps: 10000
+      save_last: "link"
+      save_top_k: 1
+      monitor: null
+      filename: "{epoch:02d}-{step}"
     data:
       num_workers: 4
-      shuffle: false
+      shuffle: true
   validation:
+    precision: 32-true
+    val_every_n_step: 5000
+    val_every_n_epoch: null
     batch_size: 8
+    limit_batch: 64
     data:
       num_workers: 4
   reload_dataloaders_every_n_epochs: 0
