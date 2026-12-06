@@ -32,6 +32,9 @@
   <a href="https://huggingface.co/datasets/fly1113/LCVN" target="_blank">
     <img src="https://img.shields.io/badge/Dataset-LCVN_Dataset-yellow?logo=huggingface&logoColor=white">
   </a>
+  <a href="https://www.codabench.org/competitions/18185/" target="_blank">
+    <img src="https://img.shields.io/badge/Leaderboard-Codabench-orange">
+  </a>
   <a href="https://github.com/F1y1113/LCVN" target="_blank">
     <img src="https://img.shields.io/badge/License-MIT-green">
   </a>
@@ -369,4 +372,4 @@ If you find this work useful, please consider citing UniWM and LCVN:
 
 ## 🤝 Acknowledgments
 
-This work is built based on [UniWM](https://github.com/F1y1113/UniWM), [DFoT](https://github.com/kwsong0113/diffusion-forcing-transformer) and [LUMOS](https://github.com/nematoli/lumos). Thanks to all the authors for their great work.
+This work is built based on [UniWM](https://github.com/F1y1113/UniWM), [DFoT](https://github.com/kwsong0113/diffusion-forcing-transformer) and [LUMOS](https://github.com/nematoli/lumos). Thanks to all the authors for their great work. We also thank Bohan Xiong for his contributions to the code implementation and maintenance.
