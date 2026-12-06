@@ -384,6 +384,8 @@ class CustomizeSeq2SeqTrainer(Seq2SeqTrainer):
         self._dy_id_list = list(set(self.tokenizer.tokenizer.convert_tokens_to_ids(dy_tokens)))
         self._dyaw_id_list = list(set(self.tokenizer.tokenizer.convert_tokens_to_ids(dyaw_tokens)))
         self._cached_vocab_tensors = {}
+        self._last_bc_loss = None
+        self._last_discrepancy_loss = None
     
     def evaluate(
             self,
@@ -695,6 +697,14 @@ class CustomizeSeq2SeqTrainer(Seq2SeqTrainer):
         return self.evaluator.evaluate(eval_prediction.predictions, eval_prediction.items, eval_prediction.sketches, section, finish=finish)
 
 
+    def log(self, logs: Dict[str, float]) -> None:
+        if "loss" in logs:
+            if getattr(self, "_last_bc_loss", None) is not None and "bc_loss" not in logs:
+                logs["bc_loss"] = round(self._last_bc_loss, 4)
+            if getattr(self, "_last_discrepancy_loss", None) is not None and "discrepancy_loss" not in logs:
+                logs["discrepancy_loss"] = round(self._last_discrepancy_loss, 4)
+        super().log(logs)
+
     def compute_loss(self, model, inputs, return_outputs=False):
         """
         How the loss is computed by Trainer. By default, all models return the loss in the first element.
@@ -754,8 +764,7 @@ class CustomizeSeq2SeqTrainer(Seq2SeqTrainer):
             if loss_components:
                 bc_loss = sum(loss_components) / len(loss_components)
                 loss += bc_loss
-                if self.state.global_step == self._globalstep_last_logged and self.state.global_step != 0:
-                    self.log({"bc_loss": float(bc_loss)})
+                self._last_bc_loss = float(bc_loss.detach())
 
         else:
             if isinstance(outputs, dict) and "loss" not in outputs:
@@ -793,9 +802,7 @@ class CustomizeSeq2SeqTrainer(Seq2SeqTrainer):
 
             loss += discrepancy_loss
             
-            # log the image loss every logging step in addition to total loss
-            if self.state.global_step == self._globalstep_last_logged and self.state.global_step != 0:
-                self.log({"discrepancy_loss": float(discrepancy_loss)})
+            self._last_discrepancy_loss = float(discrepancy_loss.detach())
 
 
         return (loss, outputs) if return_outputs else loss

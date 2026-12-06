@@ -13,7 +13,8 @@ UNI_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if UNI_ROOT not in sys.path:
     sys.path.insert(0, UNI_ROOT)
 
-DATA_ROOT = "/data/yifei/LCVN/data/lcvn"
+_local_data = os.path.abspath(os.path.join(UNI_ROOT, "..", "data", "lcvn"))
+DATA_ROOT = os.environ.get("LCVN_DATA_ROOT", _local_data if os.path.isdir(_local_data) else "/data/yifei/LCVN/data/lcvn")
 
 
 def _ensure_datasets_stub():
@@ -215,14 +216,22 @@ class TestLcvnUniFixes(unittest.TestCase):
             self.skipTest("DATA_ROOT not available")
 
         for val_split in ("val_seen", "val_unseen"):
-            cfg = NavigationConfig(
-                name="processed_navigation",
-                tasks=["navigation_simulation"],
-                modes=["instruction_navigation", "task_level_evaluation"],
-                data_dir=DATA_ROOT,
-                val_split=val_split,
-            )
-            builder = NavigationDataset(config=cfg)
+            try:
+                builder = NavigationDataset(
+                    tasks=["navigation_simulation"],
+                    modes=["instruction_navigation", "task_level_evaluation"],
+                    data_dir=DATA_ROOT,
+                    val_split=val_split,
+                )
+            except TypeError:
+                cfg = NavigationConfig(
+                    name="processed_navigation",
+                    tasks=["navigation_simulation"],
+                    modes=["instruction_navigation", "task_level_evaluation"],
+                    data_dir=DATA_ROOT,
+                    val_split=val_split,
+                )
+                builder = NavigationDataset(config=cfg)
             info = builder._info()
             feature_keys = set(info.features.keys())
 

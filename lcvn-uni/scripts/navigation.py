@@ -1,7 +1,24 @@
 import os
 import pickle
 import random
+import sys
 import numpy as np
+import numpy.core as _np_core
+
+# Compatibility shim for trajectories pickled with NumPy 2.x (`numpy._core.*`) under NumPy 1.24.x
+sys.modules.setdefault("numpy._core", _np_core)
+for _sub in ("numeric", "multiarray", "_multiarray_umath", "umath", "fromnumeric", "shape_base", "arrayprint"):
+    try:
+        sys.modules.setdefault(f"numpy._core.{_sub}", __import__(f"numpy.core.{_sub}", fromlist=[_sub]))
+    except ImportError:
+        pass
+
+
+class _CompatUnpickler(pickle.Unpickler):
+    def find_class(self, module, name):
+        if module.startswith("numpy._core"):
+            module = "numpy.core" + module[len("numpy._core"):]
+        return super().find_class(module, name)
 import datasets
 from scripts.prompt_builder import build_instruction_prompt
 
@@ -134,7 +151,7 @@ class NavigationDataset(datasets.GeneratorBasedBuilder):
 
         try:
             with open(pkl_path, "rb") as f:
-                pkl_data = pickle.load(f)
+                pkl_data = _CompatUnpickler(f).load()
             positions = np.array(pkl_data['position'], dtype=float)
             yaws = np.array(pkl_data['yaw'], dtype=float).reshape(-1, 1)
 

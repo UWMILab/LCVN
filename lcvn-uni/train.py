@@ -73,14 +73,20 @@ def init(args):
 
     args.run_name = args.note + create_run_name(args, training_cfg)
 
+    eval_strategy = args.eval_strategy if args.eval_strategy is not None else ("steps" if args.do_single_step_eval else "no")
+    save_steps = args.save_steps if args.save_steps is not None else (training_cfg['save']['save_steps'] if training_cfg['save']['save_strategy'] == "steps" else 2000)
+    logging_steps = args.logging_steps if args.logging_steps is not None else training_cfg['logging']['logging_step']
+    output_dir = os.path.join(args.output, args.run_name)
+    os.makedirs(output_dir, exist_ok=True)
+
     training_args = WrappedSeq2SeqTrainingArguments(
-        output_dir=os.path.join(args.output, args.run_name),
+        output_dir=output_dir,
         remove_unused_columns=False,
-        evaluation_strategy=training_cfg['eval']['eval_strategy'],
-        eval_steps=training_cfg['eval']['eval_steps'] if training_cfg['eval']['eval_strategy'] == "steps" else None,
+        evaluation_strategy=eval_strategy,
+        eval_steps=training_cfg['eval']['eval_steps'] if eval_strategy == "steps" else None,
         save_strategy=training_cfg['save']['save_strategy'],
-        save_steps=training_cfg['save']['save_steps'] if training_cfg['save']['save_strategy'] == "steps" else 2000,
-        save_total_limit=40,
+        save_steps=save_steps,
+        save_total_limit=args.save_total_limit,
         seed=args.seed,
         learning_rate=sup_hyper['lr'] if sup_hyper else 0,
         per_device_train_batch_size=sup_hyper['train_batch_size'] if sup_hyper else 0,
@@ -89,10 +95,12 @@ def init(args):
         num_train_epochs=sup_hyper['epochs'] if sup_hyper else 0,
         max_steps=args.max_steps,
         warmup_ratio=args.warmup_ratio,
+        warmup_steps=args.warmup_steps,
         bf16=args.bfloat16,
         bf16_full_eval=args.bfloat16,
+        ddp_find_unused_parameters=False,
         dataloader_num_workers=args.dataloader_num_workers,
-        logging_steps=training_cfg['logging']['logging_step'],
+        logging_steps=logging_steps,
         logging_strategy="steps",
         disable_tqdm=False,
         push_to_hub=False,
@@ -172,6 +180,11 @@ if __name__ == '__main__':
     parser.add_argument('--patience', type=int, default=5)
     parser.add_argument('--max_steps', type=int, default=-1)
     parser.add_argument('--warmup_ratio', type=float, default=0.0)
+    parser.add_argument('--warmup_steps', type=int, default=0)
+    parser.add_argument('--save_steps', type=int, default=None)
+    parser.add_argument('--save_total_limit', type=int, default=5)
+    parser.add_argument('--logging_steps', type=int, default=None)
+    parser.add_argument('--eval_strategy', type=str, default=None)
     parser.add_argument('--max_source_length', type=int, default=2048)
     parser.add_argument('--augment_max_k', type=int, default=8)
     parser.add_argument('--dataloader_num_workers', type=int, default=0)
@@ -238,7 +251,7 @@ if __name__ == '__main__':
     model, processor = model_processor['model'], model_processor["processor"]
 
     world_eval_bs = training_args.per_device_eval_batch_size * max(1, torch.cuda.device_count())
-    if eval_split is not None:
+    if eval_split is not None and (args.do_single_step_eval or training_args.evaluation_strategy != "no"):
         if len(eval_split) >= world_eval_bs:
             eval_data_num = (len(eval_split) // world_eval_bs) * world_eval_bs
             eval_split = eval_split.select(list(range(eval_data_num)))
@@ -246,6 +259,8 @@ if __name__ == '__main__':
             lambda ex: ex['train_task'] in ('action_reasoning', 'instruction_navigation') or len(ex['label_imgs']) > 0
         )
         print(f"Eval Num: {len(eval_split)}")
+    elif eval_split is not None:
+        print(f"Eval split filter skipped (evaluation_strategy={training_args.evaluation_strategy}, len={len(eval_split)}).")
 
     if test_split is not None and not args.do_task_level_eval:
         if len(test_split) >= world_eval_bs:
@@ -303,6 +318,8 @@ if __name__ == '__main__':
         action_cfg=training_cfg.get('action_token_generation'),
     )
 
+    if training_args.local_rank <= 0:
+        print(f"Resolved training config: output_dir={training_args.output_dir}, lr={training_args.learning_rate}, per_device_bs={training_args.per_device_train_batch_size}, grad_acc={training_args.gradient_accumulation_steps}, warmup_steps={training_args.warmup_steps}, save_steps={training_args.save_steps}, save_total_limit={training_args.save_total_limit}, logging_steps={training_args.logging_steps}, eval_strategy={training_args.evaluation_strategy}, bf16={training_args.bf16}")
     print('Trainer built successfully.')
 
     checkpoint = None
