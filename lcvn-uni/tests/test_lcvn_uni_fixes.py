@@ -304,6 +304,55 @@ class TestLcvnUniFixes(unittest.TestCase):
         self.assertIn('modules_to_save=["embed_tokens", "lm_head"]', lm_src)
         self.assertNotIn('device_map="cuda"', lm_src)
 
+    def test_06_load_model_clears_checkpoint_truncation_state(self):
+        with open(os.path.join(UNI_ROOT, "scripts/load_model.py")) as f:
+            lm_src = f.read()
+        self.assertIn('init_kwargs.pop("max_length", None)', lm_src)
+        self.assertIn("no_padding()", lm_src)
+        self.assertIn("no_truncation()", lm_src)
+
+        with open(os.path.join(UNI_ROOT, "scripts/customize_trainer.py")) as f:
+            ct_src = f.read()
+        self.assertIn("truncation=False", ct_src)
+
+    def test_07_task_level_eval_lossless_resume_scan(self):
+        import json
+        import tempfile
+        _ensure_optional_eval_stubs()
+        from scripts.customize_trainer import CustomizeSeq2SeqTrainer
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            # 2 valid cached trajectories (one with missing step_2 PNG -> GENERATION_FAILED)
+            for tid, acts, make_pngs in [
+                ("traj_ok_0", ["dx: 0.1, dy: 0.0, dyaw: 0.0", "Stop"], [1, 2]),
+                ("traj_ok_1", ["dx: 0.2, dy: -0.1, dyaw: 0.05", "dx: 0.1, dy: 0.0, dyaw: 0.0"], [1]),
+            ]:
+                tdir = os.path.join(tmpdir, tid)
+                os.makedirs(tdir, exist_ok=True)
+                with open(os.path.join(tdir, "eval_result.json"), "w") as f:
+                    json.dump({"trajectory_id": tid, "trajectory_actions": acts, "distance_to_goal": 1.0}, f)
+                for s in make_pngs:
+                    with open(os.path.join(tdir, f"step_{s}_observation.png"), "wb") as f:
+                        f.write(b"png")
+
+            # 1 incomplete dir (no eval_result.json) + 1 corrupt JSON
+            os.makedirs(os.path.join(tmpdir, "traj_incomplete_2"), exist_ok=True)
+            t3 = os.path.join(tmpdir, "traj_corrupt_3")
+            os.makedirs(t3, exist_ok=True)
+            with open(os.path.join(t3, "eval_result.json"), "w") as f:
+                f.write("{corrupt")
+
+            test_examples = [
+                {"input_img_paths": [f"/data/{tid}/0.jpg", f"/data/{tid}/1.jpg"], "label_img_paths": [f"/data/{tid}/1.jpg"]}
+                for tid in ["traj_ok_0", "traj_incomplete_2", "traj_ok_1", "traj_corrupt_3"]
+            ]
+            names, cached, pending = CustomizeSeq2SeqTrainer._scan_cached_trajectories(test_examples, tmpdir)
+            self.assertEqual(names, ["traj_ok_0", "traj_incomplete_2", "traj_ok_1", "traj_corrupt_3"])
+            self.assertEqual(set(cached.keys()), {"traj_ok_0", "traj_ok_1"})
+            self.assertEqual(pending, [1, 3])
+            self.assertEqual(cached["traj_ok_1"]["steps"][0]["predicted_observation_path"].endswith("step_1_observation.png"), True)
+            self.assertEqual(cached["traj_ok_1"]["steps"][1]["predicted_observation_path"], "GENERATION_FAILED")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

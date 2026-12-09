@@ -89,6 +89,13 @@ def load_model(args, training_cfg):
                 base_model_path, image_seq_length=image_token_num
             )
 
+        # Clear stale fixed-length padding / max_length serialized into checkpoint tokenizer.json
+        processor.tokenizer.init_kwargs.pop("max_length", None)
+        if hasattr(processor.tokenizer, "_tokenizer") and hasattr(processor.tokenizer._tokenizer, "no_padding"):
+            processor.tokenizer._tokenizer.no_padding()
+        if hasattr(processor.tokenizer, "_tokenizer") and hasattr(processor.tokenizer._tokenizer, "no_truncation"):
+            processor.tokenizer._tokenizer.no_truncation()
+
         added_count = _add_action_bin_tokens(processor, training_cfg)
         print(f"Added {added_count} action bin tokens (vocab size={len(processor.tokenizer)}).")
 

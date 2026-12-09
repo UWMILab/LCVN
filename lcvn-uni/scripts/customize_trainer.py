@@ -1229,6 +1229,7 @@ class CustomizeSeq2SeqTrainer(Seq2SeqTrainer):
             joint_inputs = self.tokenizer(
                 text=[joint_prompt],
                 images=[start_img, current_observation],
+                truncation=False,
                 return_tensors="pt"
             ).to(base_anole.device)
             if "pixel_values" in joint_inputs:
@@ -1360,6 +1361,65 @@ class CustomizeSeq2SeqTrainer(Seq2SeqTrainer):
     def _shard_indices(total_len: int, rank: int, world_size: int) -> List[int]:
         return list(range(rank, total_len, world_size))
 
+    @staticmethod
+    def _scan_cached_trajectories(test_examples: Dataset, output_dir: str):
+        """Scan output_dir for completed per-trajectory eval_result.json files for lossless resume."""
+        if hasattr(test_examples, "column_names") and "input_img_paths" in test_examples.column_names:
+            input_paths_col = test_examples["input_img_paths"]
+            label_paths_col = (
+                test_examples["label_img_paths"]
+                if "label_img_paths" in test_examples.column_names
+                else [[""] for _ in range(len(input_paths_col))]
+            )
+        else:
+            input_paths_col = [ex["input_img_paths"] for ex in test_examples]
+            label_paths_col = [ex.get("label_img_paths", [""]) for ex in test_examples]
+
+        traj_dirnames = []
+        cached_logs_by_id = {}
+        pending_indices = []
+
+        for idx, (in_paths, lbl_paths) in enumerate(zip(input_paths_col, label_paths_col)):
+            traj_dirname = os.path.basename(os.path.dirname(in_paths[0]))
+            traj_dirnames.append(traj_dirname)
+            traj_output_dir = os.path.join(output_dir, traj_dirname)
+            eval_file_path = os.path.join(traj_output_dir, "eval_result.json")
+            cached = None
+            if os.path.isfile(eval_file_path):
+                try:
+                    with open(eval_file_path, "r", encoding="utf-8") as f_eval:
+                        data = json.load(f_eval)
+                    if (
+                        isinstance(data, dict)
+                        and data.get("trajectory_id") == traj_dirname
+                        and isinstance(data.get("trajectory_actions"), list)
+                    ):
+                        cached = data
+                except Exception:
+                    cached = None
+
+            if cached is not None:
+                steps = []
+                for step_num, act_str in enumerate(cached["trajectory_actions"], start=1):
+                    save_path = os.path.join(traj_output_dir, f"step_{step_num}_observation.png")
+                    steps.append({
+                        "step": step_num,
+                        "predicted_action": act_str,
+                        "predicted_observation_path": save_path if os.path.isfile(save_path) else "GENERATION_FAILED",
+                    })
+                cached_logs_by_id[traj_dirname] = {
+                    "trajectory_id": traj_dirname,
+                    "input_start_img_path": in_paths[0],
+                    "input_goal_img_path": in_paths[1] if len(in_paths) > 1 else in_paths[0],
+                    "ground_truth_goal_path": lbl_paths[0] if lbl_paths else "",
+                    "steps": steps,
+                    **cached,
+                }
+            else:
+                pending_indices.append(idx)
+
+        return traj_dirnames, cached_logs_by_id, pending_indices
+
     def task_level_evaluation_loop(self, test_dataset: Dataset, test_examples: Dataset, metric_key_prefix: str = "eval") -> Dict[str, float]:
         logger.info("\n***** Running Task-Level Trajectory Generation *****")
 
@@ -1393,8 +1453,17 @@ class CustomizeSeq2SeqTrainer(Seq2SeqTrainer):
 
         rank = dist.get_rank() if dist.is_initialized() else 0
         world_size = dist.get_world_size() if dist.is_initialized() else 1
-        shard_indices = self._shard_indices(len(test_examples), rank, world_size)
-        print(f"[Rank {rank}/{world_size}] Processing {len(shard_indices)} / {len(test_examples)} trajectories.")
+
+        traj_dirnames, cached_logs_by_id, pending_indices = self._scan_cached_trajectories(
+            test_examples, output_dir
+        )
+        pending_shard_positions = self._shard_indices(len(pending_indices), rank, world_size)
+        shard_indices = [pending_indices[p] for p in pending_shard_positions]
+        print(
+            f"[Rank {rank}/{world_size}] Resume scan: {len(cached_logs_by_id)} cached, "
+            f"processing {len(shard_indices)} / {len(pending_indices)} remaining trajectories "
+            f"(total={len(test_examples)})."
+        )
 
         shard_logs = []
         for pos_idx, item_idx in enumerate(shard_indices):
@@ -1418,12 +1487,16 @@ class CustomizeSeq2SeqTrainer(Seq2SeqTrainer):
         if dist.is_initialized():
             dist.barrier()
 
-        all_trajectories_log = []
+        merged_by_id = dict(cached_logs_by_id)
         for r in range(world_size):
             r_path = os.path.join(output_dir, f"predictions_log_rank{r}.json")
             if os.path.isfile(r_path):
                 with open(r_path, "r", encoding="utf-8") as f:
-                    all_trajectories_log.extend(json.load(f))
+                    for rec in json.load(f):
+                        tid = rec.get("trajectory_id")
+                        if tid:
+                            merged_by_id[tid] = rec
+        all_trajectories_log = [merged_by_id[tid] for tid in traj_dirnames if tid in merged_by_id]
 
         distances = [rec["distance_to_goal"] for rec in all_trajectories_log if rec.get("distance_to_goal") is not None]
         ates = [rec.get("ate", float('nan')) for rec in all_trajectories_log]
