@@ -56,9 +56,12 @@ class AnoleforConditionalGeneration(ChameleonForConditionalGeneration):
     
     def get_vis_codebook_sim(self):
         if self.codebook_sim == "mse":
-            self.codebook_sim_matrix = pairwise_euclidean_distance(self.model.vqmodel.quantize.embedding.weight.data.to(torch.float64)).to(torch.bfloat16)
+            sim = pairwise_euclidean_distance(
+                self.model.vqmodel.quantize.embedding.weight.data.to(torch.float64)
+            ).to(torch.bfloat16)
+            self.register_buffer("codebook_sim_matrix", sim, persistent=False)
         else:
-            self.codebook_sim_matrix = None
+            self.register_buffer("codebook_sim_matrix", None, persistent=False)
     
     def set_global_memory_manager(self, global_memory_manager):
 
