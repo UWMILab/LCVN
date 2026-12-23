@@ -267,13 +267,13 @@ LCVN_VAL_SPLIT_NAME=validation_seen ./train_ac.sh datamodule.batch_size=32
 **Validation on seen environments**
 
 ```bash
-python scripts/eval_ac_4gpu.py --ckpt ../outputs/lcvn_ac_lang.ckpt --split validation_seen --output-json eval_val_seen.json
+python scripts/eval_ac_4gpu.py --ckpt ../outputs/lcvn_ac_lang.ckpt --vae-ckpt ../outputs/vae.ckpt --split validation_seen --output-json eval_val_seen.json
 ```
 
 **Validation on unseen environments**
 
 ```bash
-python scripts/eval_ac_4gpu.py --ckpt ../outputs/lcvn_ac_lang.ckpt --split validation_unseen --output-json eval_val_unseen.json
+python scripts/eval_ac_4gpu.py --ckpt ../outputs/lcvn_ac_lang.ckpt --vae-ckpt ../outputs/vae.ckpt --split validation_unseen --output-json eval_val_unseen.json
 ```
 
 ---
@@ -285,7 +285,7 @@ python scripts/eval_ac_4gpu.py --ckpt ../outputs/lcvn_ac_lang.ckpt --split valid
 ### Environment Setup
 
 ```bash
-cd lcvn-uni
+cd ../lcvn-uni
 conda create -n lcvn-uni python=3.10
 conda activate lcvn-uni
 pip install torch==2.4.0

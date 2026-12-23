@@ -1,1 +1,28 @@
+# Data
 data/
+
+# Model weights & checkpoints
+*.ckpt
+*.pt
+*.pth
+*.safetensors
+*.bin
+
+# Python cache & build artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+
+# Tests
+tests/
+
+# Outputs, logs & temporary files
+outputs/
+logs/
+wandb/
+tmp/
+
+# OS files
+.DS_Store

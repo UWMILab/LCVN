@@ -6,7 +6,8 @@ from setuptools import find_packages, setup
 
 
 def _read(f):
-    return open(op.join(op.dirname(__file__), f)).read() if op.exists(f) else ""
+    path = op.join(op.dirname(op.abspath(__file__)), f)
+    return open(path).read() if op.exists(path) else ""
 
 
 _meta = _read("lcvn_ac/__init__.py")
