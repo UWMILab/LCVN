@@ -26,7 +26,7 @@ def main():
     parser.add_argument("--data-root", type=str, default="../lcvn-wm/data/lcvn")
     parser.add_argument("--dfot-ckpt", type=str, default="../outputs/social_dit_xl_lang.ckpt")
     parser.add_argument("--dfot-config", type=str, default=None)
-    parser.add_argument("--vae-ckpt", type=str, default=None)
+    parser.add_argument("--vae-ckpt", type=str, default="../outputs/vae.ckpt")
     parser.add_argument("--denoise-steps", type=int, default=10)
     parser.add_argument("--max-episodes", type=int, default=None)
     parser.add_argument("--eval-stride", type=int, default=1)
@@ -64,6 +64,8 @@ def main():
                 args.data_root,
                 "--dfot-ckpt",
                 args.dfot_ckpt,
+                "--vae-ckpt",
+                args.vae_ckpt,
                 "--denoise-steps",
                 str(args.denoise_steps),
                 "--eval-stride",
@@ -91,8 +93,6 @@ def main():
                 "--save-per-episode-json",
                 str(sf),
             ]
-            if args.vae_ckpt:
-                cmd.extend(["--vae-ckpt", args.vae_ckpt])
             if args.dfot_config:
                 cmd.extend(["--dfot-config", args.dfot_config])
             if args.ckpt:

@@ -74,10 +74,11 @@ def load_lumos_for_eval(
     ckpt_path: Optional[str],
     dfot_ckpt: str,
     dfot_config: Optional[str],
-    vae_ckpt: Optional[str],
-    denoise_steps: int,
-    device: str,
+    vae_ckpt: Optional[str] = "../outputs/vae.ckpt",
+    denoise_steps: int = 10,
+    device: str = "cuda",
 ) -> LUMOS:
+    effective_vae_ckpt = vae_ckpt or "../outputs/vae.ckpt"
     ckpt = None
     if ckpt_path:
         ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
@@ -99,9 +100,8 @@ def load_lumos_for_eval(
             if dfot_config is not None:
                 hp_cfg.lcvn_worldmodel.dfot_config_path = dfot_config
                 hp_cfg.dfot_config_path = dfot_config
-            if vae_ckpt is not None:
-                hp_cfg.lcvn_worldmodel.dfot_vae_checkpoint_path = vae_ckpt
-                hp_cfg.dfot_vae_checkpoint_path = vae_ckpt
+            hp_cfg.lcvn_worldmodel.dfot_vae_checkpoint_path = effective_vae_ckpt
+            hp_cfg.dfot_vae_checkpoint_path = effective_vae_ckpt
             hp_cfg.predict_diffusion_steps = int(denoise_steps)
 
         valid_params = set(inspect.signature(LUMOS.__init__).parameters.keys()) - {"self"}
@@ -119,8 +119,7 @@ def load_lumos_for_eval(
             cfg.behavior_model.lcvn_worldmodel.dfot_checkpoint_path = dfot_ckpt
             if dfot_config:
                 cfg.behavior_model.lcvn_worldmodel.dfot_config_path = dfot_config
-            if vae_ckpt:
-                cfg.behavior_model.lcvn_worldmodel.dfot_vae_checkpoint_path = vae_ckpt
+            cfg.behavior_model.lcvn_worldmodel.dfot_vae_checkpoint_path = effective_vae_ckpt
             cfg.behavior_model.predict_diffusion_steps = int(denoise_steps)
         model = instantiate(cfg.behavior_model)
 
@@ -531,7 +530,7 @@ def main():
     parser.add_argument("--data-root", type=str, default="../lcvn-wm/data/lcvn")
     parser.add_argument("--dfot-ckpt", type=str, default="../outputs/social_dit_xl_lang.ckpt")
     parser.add_argument("--dfot-config", type=str, default=None)
-    parser.add_argument("--vae-ckpt", type=str, default=None)
+    parser.add_argument("--vae-ckpt", type=str, default="../outputs/vae.ckpt")
     parser.add_argument("--denoise-steps", type=int, default=10)
     parser.add_argument("--max-episodes", type=int, default=None)
     parser.add_argument("--eval-stride", type=int, default=1)

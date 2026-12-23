@@ -180,8 +180,11 @@ class SocialAdvancedVideoDataset(BaseAdvancedVideoDataset):
             self.save_dir.parent,
             self.save_dir.parent.parent,
             self.save_dir.parent.parent.parent,
+            self.save_dir.parent.parent.parent / "data" / "lcvn",
             wm_root,
+            wm_root / "data" / "lcvn",
             lan_root,
+            lan_root / "data" / "lcvn",
         ):
             if root not in candidate_roots:
                 candidate_roots.append(root)

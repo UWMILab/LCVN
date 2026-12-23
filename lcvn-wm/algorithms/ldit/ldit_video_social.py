@@ -11,6 +11,8 @@ import torch.nn as nn
 from omegaconf import DictConfig, OmegaConf, open_dict
 from transformers import get_scheduler
 
+from utils.distributed_utils import rank_zero_print
+from utils.print_utils import cyan
 from .ldit_video import DFoTVideo
 
 
@@ -476,6 +478,10 @@ class LDiTVideoSocial(DFoTVideo):
             checkpoint.get("pretrained_ema", False)
             and len(checkpoint.get("optimizer_states", [])) == 0
         ):
+            rank_zero_print(
+                cyan("[EMA]"),
+                "Checkpoint marked pretrained_ema=True with no optimizer_states; using state_dict weights.",
+            )
             return
         ema_weights = checkpoint["optimizer_states"][0]["ema"]
         backbone_named, language_named = self._split_trainable_named_parameters()
@@ -488,3 +494,7 @@ class LDiTVideoSocial(DFoTVideo):
         )
         for key, weight in zip(parameter_keys, ema_weights):
             checkpoint["state_dict"][key] = weight
+        rank_zero_print(
+            cyan("[EMA]"),
+            f"Loaded {len(ema_weights)} EMA weight tensors from checkpoint optimizer_states into state_dict.",
+        )

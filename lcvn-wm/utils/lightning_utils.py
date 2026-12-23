@@ -86,10 +86,16 @@ class EMA(Callback):
                     cyan("WARNING: this pl_module is incompatible with EMA callback"),
                     "You will be validating with the original weights, not the EMA weights.",
                 )
+            else:
+                rank_zero_print(
+                    cyan("[EMA]"),
+                    f"EMA validation/testing enabled for stage={stage} (decay={self.decay}).",
+                )
             pl_module.should_validate_ema_weights = True
 
     def on_validation_start(self, trainer: Trainer, pl_module: LightningModule) -> None:
         if self._should_validate_ema_weights(trainer):
+            rank_zero_print(cyan("[EMA]"), "Swapping in EMA weights for validation.")
             self.swap_model_weights(trainer)
 
     def on_validation_end(self, trainer: Trainer, pl_module: LightningModule) -> None:
@@ -98,6 +104,7 @@ class EMA(Callback):
 
     def on_test_start(self, trainer: Trainer, pl_module: LightningModule) -> None:
         if self._should_validate_ema_weights(trainer):
+            rank_zero_print(cyan("[EMA]"), "Swapping in EMA weights for testing.")
             self.swap_model_weights(trainer)
 
     def on_test_end(self, trainer: Trainer, pl_module: LightningModule) -> None:
