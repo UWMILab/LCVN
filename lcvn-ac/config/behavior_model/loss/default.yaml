@@ -7,5 +7,5 @@ target_update_interval: 100
 kl_beta: 0.01
 kl_balancing_mix: 0.8
 clip_auxiliary_loss_beta: 3.0
-bc_alpha: 1.0
-actor_alpha: 0.05
+bc_alpha: 0.2
+actor_alpha: 1.0

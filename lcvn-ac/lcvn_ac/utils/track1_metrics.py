@@ -463,3 +463,74 @@ def evaluate_episode_track1(
         "sr": sr,
         "ate": ate,
     }
+
+
+def coords_to_evo_traj(coords_xy_yaw):
+    """Build an evo PoseTrajectory3D from (N, 3) [x, y, yaw] (matches upstream UWMILab/LCVN)."""
+    import numpy as np
+    from evo.core.trajectory import PoseTrajectory3D
+
+    coords_xy_yaw = np.asarray(coords_xy_yaw, dtype=np.float64)
+    positions_xyz = np.zeros((len(coords_xy_yaw), 3))
+    positions_xyz[:, :2] = coords_xy_yaw[:, :2]
+
+    orientations_quat_wxyz = np.zeros((len(coords_xy_yaw), 4))
+    yaws = coords_xy_yaw[:, 2]
+    orientations_quat_wxyz[:, 0] = np.cos(yaws / 2)
+    orientations_quat_wxyz[:, 3] = np.sin(yaws / 2)
+
+    timestamps = np.arange(len(coords_xy_yaw), dtype=np.float64)
+
+    return PoseTrajectory3D(
+        positions_xyz=positions_xyz,
+        orientations_quat_wxyz=orientations_quat_wxyz,
+        timestamps=timestamps,
+    )
+
+
+def eval_ate_rpe(traj_ref, traj_pred) -> Tuple[float, float, float]:
+    """Compute ATE, RPE_trans, RPE_rot via evo (verbatim parity with upstream UWMILab/LCVN)."""
+    from evo.core import metrics, sync
+    from evo.core.metrics import PoseRelation
+    import evo.main_ape as main_ape
+    import evo.main_rpe as main_rpe
+
+    traj_ref, traj_pred = sync.associate_trajectories(traj_ref, traj_pred)
+
+    ate_result = main_ape.ape(
+        traj_ref,
+        traj_pred,
+        est_name="traj",
+        pose_relation=PoseRelation.translation_part,
+        align=False,
+        correct_scale=False,
+    )
+    ate = ate_result.stats["rmse"]
+
+    rpe_trans_result = main_rpe.rpe(
+        traj_ref,
+        traj_pred,
+        est_name="traj",
+        pose_relation=PoseRelation.translation_part,
+        align=False,
+        correct_scale=False,
+        delta=1,
+        delta_unit=metrics.Unit.frames,
+        rel_delta_tol=0.1,
+    )
+    rpe_trans = rpe_trans_result.stats["rmse"]
+
+    rpe_rot_result = main_rpe.rpe(
+        traj_ref,
+        traj_pred,
+        est_name="traj",
+        pose_relation=PoseRelation.rotation_part,
+        align=False,
+        correct_scale=False,
+        delta=1,
+        delta_unit=metrics.Unit.frames,
+        rel_delta_tol=0.1,
+    )
+    rpe_rot = rpe_rot_result.stats["rmse"]
+
+    return float(ate), float(rpe_trans), float(rpe_rot)

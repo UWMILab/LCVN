@@ -46,9 +46,14 @@ for p in (str(_AC_ROOT), str(_WM_ROOT)):
 
 from lcvn_ac.behavior_models.lumos import LUMOS
 from lcvn_ac.utils.track1_metrics import (
-    evaluate_episode_track1,
+    composite_score,
+    coords_to_evo_traj,
+    eval_ate_rpe,
+    full_route_fidelity,
     get_sr_min_radius,
+    heading_and_turn_fidelity,
     integrate_ego_trajectory,
+    success_rate,
 )
 
 
@@ -127,7 +132,13 @@ def load_lumos_for_eval(
         sd = ckpt.get("state_dict", ckpt) if isinstance(ckpt, dict) else ckpt
         missing, unexpected = model.load_state_dict(sd, strict=False)
         real_missing = [
-            k for k in missing if not (k.startswith("dfot_inferencer.") or k.startswith("_fallback_clip"))
+            k
+            for k in missing
+            if not (
+                k.startswith("dfot_inferencer.")
+                or k.startswith("_fallback_clip")
+                or k == "_stage3b_step_count"
+            )
         ]
         real_unexpected = [
             k for k in unexpected if not (k.startswith("dfot_inferencer.") or k.startswith("_fallback_clip"))
@@ -205,19 +216,31 @@ def summarize_per_episode_results(
     extra: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     _ = all_step_lengths  # retained for signature compatibility
+    def _mean_opt(key: str) -> float:
+        vals = [r[key] for r in per_ep_results if key in r and np.isfinite(r[key])]
+        return float(np.mean(vals)) if vals else float("nan")
+
     summary: Dict[str, Any] = {
         "split": split_name,
         "action_frame": "ego",
+        "ate_rpe_backend": "evo",
         "stop_mode": stop_mode,
         "oracle_len_diagnostic": bool(stop_mode == "oracle_len"),
         "episodes": len(per_ep_results),
         "elapsed_sec": float(elapsed_sec),
-        "score": float(np.mean([r["score"] for r in per_ep_results])),
-        "frf": float(np.mean([r["frf"] for r in per_ep_results])),
-        "htf": float(np.mean([r["htf"] for r in per_ep_results])),
-        "rpe": float(np.mean([r["rpe"] for r in per_ep_results])),
-        "sr": float(np.mean([r["sr"] for r in per_ep_results])),
-        "ate": float(np.mean([r["ate"] for r in per_ep_results])),
+        "score": _mean_opt("score"),
+        "frf": _mean_opt("frf"),
+        "htf": _mean_opt("htf"),
+        "rpe": _mean_opt("rpe"),
+        "rpe_trans": _mean_opt("rpe_trans"),
+        "rpe_rot": _mean_opt("rpe_rot"),
+        "sr": _mean_opt("sr"),
+        "always_stop_sr": _mean_opt("always_stop_sr"),
+        "ate": _mean_opt("ate"),
+        "pred_len_mean": _mean_opt("pred_len"),
+        "gt_len_mean": _mean_opt("gt_len"),
+        "len_ratio_mean": _mean_opt("len_ratio"),
+        "early_stop_ratio": _mean_opt("early_stop"),
     }
     if extra:
         summary.update(extra)
@@ -433,14 +456,33 @@ def evaluate_split(
             avg_step_len = float(np.mean(step_lens))
             all_step_lengths.extend(step_lens.tolist())
 
-            t1 = evaluate_episode_track1(
-                pred_xy,
-                pred_yaw,
-                ref_xy,
-                ref_yaw,
-                avg_step_len,
-                min_radius=sr_min_radius,
-            )
+            pred_arr = np.column_stack([np.asarray(pred_xy, dtype=np.float64), np.asarray(pred_yaw, dtype=np.float64)])
+            ref_arr = np.column_stack([np.asarray(ref_xy, dtype=np.float64), np.asarray(ref_yaw, dtype=np.float64)])
+            if len(ref_arr) >= 2 and len(pred_arr) >= 2:
+                ate, rpe_trans, rpe_rot = eval_ate_rpe(coords_to_evo_traj(ref_arr), coords_to_evo_traj(pred_arr))
+            else:
+                ate, rpe_trans, rpe_rot = float("nan"), float("nan"), float("nan")
+            frf = float(full_route_fidelity(pred_xy, ref_xy))
+            htf = float(heading_and_turn_fidelity(pred_xy, pred_yaw, ref_xy, ref_yaw))
+            sr = float(success_rate(pred_xy, ref_xy[-1], avg_step_len, min_radius=sr_min_radius))
+            always_stop_sr = float(success_rate([ref_xy[0]], ref_xy[-1], avg_step_len, min_radius=sr_min_radius))
+            rpe = rpe_trans
+            score = float(composite_score(sr, ate, rpe, frf, htf)) if (math.isfinite(ate) and math.isfinite(rpe)) else float("nan")
+            t1 = {
+                "score": score,
+                "frf": frf,
+                "htf": htf,
+                "rpe": rpe,
+                "rpe_trans": rpe_trans,
+                "rpe_rot": rpe_rot,
+                "sr": sr,
+                "always_stop_sr": always_stop_sr,
+                "ate": ate,
+                "pred_len": float(len(pred_seq)),
+                "gt_len": float(n_steps),
+                "len_ratio": float(len(pred_seq)) / float(max(n_steps, 1)),
+                "early_stop": float(len(pred_seq) <= 1),
+            }
             per_ep_results.append(dict(t1))
             if save_rollout_traces:
                 rollout_traces.append(

@@ -16,7 +16,7 @@ _recursive_: false
 seq_len: ${datamodule.seq_len}
 name: lumos-ac
 replan_freq: 30
-use_clip_auxiliary_loss: false
+use_clip_auxiliary_loss: true
 use_bc_loss: true
 use_plan: true
 kl_warmup_epochs: 5
@@ -55,4 +55,4 @@ predict_diffusion_steps: 10
 dfot_warm_start_mode: "none"
 use_encoded_obs_for_ac: true
 action_frame: "ego"
-use_anti_hack_reward: true
+reward_mode: "latent_sim"

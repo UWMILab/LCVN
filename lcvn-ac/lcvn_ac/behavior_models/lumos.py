@@ -153,9 +153,10 @@ class LUMOS(pl.LightningModule):
         dfot_config_path: Optional[str] = None,
         dfot_warm_start_mode: str = "none",
         gt_rollout_epochs: int = 0,
+        critic_warmup_steps: int = 0,
         use_encoded_obs_for_ac: bool = False,
         action_frame: str = "ego",
-        use_anti_hack_reward: bool = False,
+        reward_mode: str = "latent_sim",
     ) -> None:
         super(LUMOS, self).__init__()
         self.name = name
@@ -170,7 +171,11 @@ class LUMOS(pl.LightningModule):
             raise ValueError(
                 f"Unsupported dfot_warm_start_mode={self.dfot_warm_start_mode!r}; expected 'none' or 'causal'."
             )
-        self.use_anti_hack_reward = bool(use_anti_hack_reward)
+        self.reward_mode = str(reward_mode)
+        if self.reward_mode != "latent_sim":
+            raise ValueError(
+                f"Unsupported reward_mode={self.reward_mode!r}; expected 'latent_sim'."
+            )
 
         # Resolve all Hydra DictConfig/ListConfig args while parent root is still attached
         # so cross-section interpolations (${datamodule.*}, ${behavior_model.*}) are
@@ -257,6 +262,10 @@ class LUMOS(pl.LightningModule):
         self.bc_alpha = float(loss.bc_alpha)
         self.actor_alpha = float(loss.actor_alpha)
         self.gt_rollout_epochs = int(gt_rollout_epochs)
+        self.critic_warmup_steps = int(critic_warmup_steps)
+        if self.critic_warmup_steps < 0:
+            raise ValueError(f"critic_warmup_steps must be >= 0, got {self.critic_warmup_steps}")
+        self.register_buffer("_stage3b_step_count", torch.zeros((), dtype=torch.long), persistent=True)
 
         self.actor_optimizer = actor_optimizer
         self.critic_optimizer = critic_optimizer
@@ -505,19 +514,11 @@ class LUMOS(pl.LightningModule):
     def _compute_step_reward(
         self,
         pred_state: Tensor,
-        prev_state: Tensor,
         gt_next_state: Tensor,
-        a_hat: Tensor,
-        gt_act: Optional[Tensor],
     ) -> Tensor:
+        """Intrinsic latent similarity reward (LCVN paper Eq. 5: max_cos)."""
         pred_flat = pred_state.flatten(start_dim=1)
         gt_flat = gt_next_state.flatten(start_dim=1)
-        if self.use_anti_hack_reward and gt_act is not None:
-            prev_flat = prev_state.flatten(start_dim=1)
-            r_vis_prog = max_cos(pred_flat, gt_flat) - max_cos(prev_flat, gt_flat)
-            act_err_sq = ((a_hat[:, :3].detach() - gt_act[:, :3]) ** 2).sum(dim=-1)
-            r_act = torch.exp(-act_err_sq / 0.1)
-            return r_act + r_vis_prog
         return max_cos(pred_flat, gt_flat)
 
     def _rollout_wm_imagination(
@@ -573,7 +574,6 @@ class LUMOS(pl.LightningModule):
             wm_actions[:, 3] = 0.1
 
             if k < t_len - 1:
-                prev_state = state_cur
                 if self.dfot_warm_start_mode == "causal" and t_len >= 4 and k < 3:
                     self._ensure_dfot_inferencer()
                     if (not self._dfot_history_initialized) or (self._dfot_history_latents.shape[0] != b_sz):
@@ -593,8 +593,7 @@ class LUMOS(pl.LightningModule):
                 else:
                     state_cur = self.nwm_step(state_cur, wm_actions, raw_instructions_batch, i_clip=cached_i_clip)
 
-                gt_act_k = gt_acts[k] if gt_acts is not None else None
-                reward = self._compute_step_reward(state_cur, prev_state, vae_latent[k + 1], a_hat, gt_act_k)
+                reward = self._compute_step_reward(state_cur, vae_latent[k + 1])
             else:
                 reward = torch.zeros(b_sz, device=device, dtype=torch.float32)
 
@@ -711,31 +710,14 @@ class LUMOS(pl.LightningModule):
         rl_mask = valid_mask[:-1] & (~is_terminal[:-1]) & valid_mask[1:]
 
         if use_gt_rollout:
-            # Stage 3A: GT BC + KL + std regularizer + Critic pretraining on GT transitions
+            # Stage 3A: GT BC + KL + std regularizer + StopHead only (skip critic update to avoid reward mismatch)
             loss_actor = torch.zeros((), device=device, dtype=torch.float32)
             loss_entropy = torch.zeros((), device=device, dtype=torch.float32)
+            loss_critic = torch.zeros((), device=device, dtype=torch.float32)
             loss_std_reg = 0.01 * F.mse_loss(bc_log_stds, torch.full_like(bc_log_stds, -1.5))
-
-            v_hat, v_t = self.get_value(
-                bc_obs.detach(),
-                latent_goal_t.detach(),
-                z_expert_t.detach() if z_expert_t is not None else None,
-            )
-            values = v_hat.squeeze(-1)
-            target_list = [v_t[k].squeeze(-1) for k in range(t_len)]
-            rewards_list: List[Tensor] = []
-            for k in range(t_len):
-                if k < t_len - 1:
-                    r_k = F.cosine_similarity(bc_actions[k].detach(), gt_acts[k], dim=-1)
-                else:
-                    r_k = torch.zeros(b_sz, device=device, dtype=torch.float32)
-                rewards_list.append(r_k)
-            unnorm_returns = lambda_return(
-                rewards_list, target_list, self.lambda_gae, self.gamma, discounts=discounts
-            )
-            loss_critic = self.critic_loss(values, unnorm_returns, mask=rl_mask)
             actions_out = bc_actions
-            rewards_out = rewards_list
+            rewards_out = [torch.zeros(b_sz, device=device, dtype=torch.float32) for _ in range(t_len)]
+            unnorm_returns = torch.zeros((t_len, b_sz), device=device, dtype=torch.float32)
             with torch.no_grad():
                 _sat = (bc_actions[:-1][rl_mask].abs() / self.action_decoder.scale) > 0.99 if rl_mask.any() else torch.zeros(1)
                 self._last_rollout_metrics = {
@@ -816,11 +798,14 @@ class LUMOS(pl.LightningModule):
                     if wm_neg_mask.any()
                     else float("nan")
                 )
+                _rew_stack = torch.stack(rewards_out[:-1])
+                _rew_mean = float(_rew_stack[rl_mask].mean().item()) if rl_mask.any() else float("nan")
                 self._last_rollout_metrics = {
                     "log_std_mean": float(rl_log_stds.mean().item()),
                     "log_std_min": float(rl_log_stds.min().item()),
                     "log_std_max": float(rl_log_stds.max().item()),
                     "tanh_sat_ratio": float(_sat.float().mean().item()),
+                    "reward_mean": _rew_mean,
                     "stop_prob_gt_pos": float(stop_metrics["stop_prob_gt_pos"].item()),
                     "stop_prob_gt_neg": float(stop_metrics["stop_prob_gt_neg"].item()),
                     "stop_prob_wm_pos": wm_pos_prob,
@@ -939,7 +924,17 @@ class LUMOS(pl.LightningModule):
 
         actor_optimizer, critic_optimizer, stop_optimizer = self.optimizers()
 
-        if self.trajectory_counter % self.target_update_interval == 0:
+        use_gt_rollout = (
+            self.gt_rollout_epochs > 0 and self.current_epoch < self.gt_rollout_epochs
+        )
+        in_critic_warmup = (
+            (not use_gt_rollout)
+            and (self.critic_warmup_steps > 0)
+            and (int(self._stage3b_step_count.item()) < self.critic_warmup_steps)
+        )
+        stage_name = "3A" if use_gt_rollout else ("3B_critic_warmup" if in_critic_warmup else "3B_joint")
+
+        if (not use_gt_rollout) and (int(self._stage3b_step_count.item()) % self.target_update_interval == 0):
             self.critic.update_critic_target()
 
         batch_size: Dict[str, int] = {}
@@ -963,10 +958,6 @@ class LUMOS(pl.LightningModule):
             else:
                 raise ValueError("Batch missing both 'lang' embeddings and 'lang_raw' instructions.")
             latent_goal = self.language_goal(lang_emb)
-
-            use_gt_rollout = (
-                self.gt_rollout_epochs > 0 and self.current_epoch < self.gt_rollout_epochs
-            )
 
             losses, _rewards, _returns, ac_actions, _pp, _pr, seq_feat = self.forward_train(
                 codes=codes,
@@ -1050,20 +1041,26 @@ class LUMOS(pl.LightningModule):
                 sync_dist=True,
             )
 
-        critic_optimizer.zero_grad()
-        self.manual_backward(critic_loss)
-        torch.nn.utils.clip_grad_norm_(self.critic.parameters(), self.grad_clip)
-        critic_optimizer.step()
+        if not use_gt_rollout:
+            critic_optimizer.zero_grad()
+            self.manual_backward(critic_loss)
+            torch.nn.utils.clip_grad_norm_(self.critic.parameters(), self.grad_clip)
+            critic_optimizer.step()
 
-        actor_optimizer.zero_grad()
-        self.manual_backward(loss_policy)
-        torch.nn.utils.clip_grad_norm_(self.actor_params, self.grad_clip)
-        actor_optimizer.step()
+        if not in_critic_warmup:
+            actor_optimizer.zero_grad()
+            self.manual_backward(loss_policy)
+            torch.nn.utils.clip_grad_norm_(self.actor_params, self.grad_clip)
+            actor_optimizer.step()
 
         stop_optimizer.zero_grad()
         self.manual_backward(stop_loss)
         torch.nn.utils.clip_grad_norm_(self.stop_head.parameters(), 1.0)
         stop_optimizer.step()
+
+        if not use_gt_rollout:
+            with torch.no_grad():
+                self._stage3b_step_count.add_(1)
 
         self.log("train/critic_loss", critic_loss, on_step=True, on_epoch=False, batch_size=total_bs)
         self.log("train/kl_loss", kl_loss, on_step=True, on_epoch=False, batch_size=total_bs)
@@ -1081,8 +1078,9 @@ class LUMOS(pl.LightningModule):
             _dt = time.time() - _step_t0
             _mse = float(mse_wo_dt_train.item()) if "mse_wo_dt_train" in locals() else float("nan")
             print(
-                f"[STEP ep={self.current_epoch} b={batch_idx} tc={self.trajectory_counter} gt={use_gt_rollout}] "
+                f"[STEP ep={self.current_epoch} b={batch_idx} tc={self.trajectory_counter} stage={stage_name} s3b={int(self._stage3b_step_count.item())}] "
                 f"actor={actor_loss.item():.4f} bc={bc_loss.item():.4f} critic={critic_loss.item():.4f} "
+                f"rew={self._last_rollout_metrics.get('reward_mean', float('nan')):.4f} "
                 f"kl={kl_loss.item():.4f} stop={stop_loss.item():.4f} mse={_mse:.4f} "
                 f"log_std_mean={self._last_rollout_metrics.get('log_std_mean', float('nan')):.3f} "
                 f"stop_gt=({self._last_rollout_metrics.get('stop_prob_gt_pos', float('nan')):.3f}/"
@@ -1305,15 +1303,15 @@ class LUMOS(pl.LightningModule):
                 seq_vis_feat = seq_vis_feat[use_for_aux_loss]
                 encoded_lang = encoded_lang[use_for_aux_loss]
         image_features, lang_features = self.proj_vis_lang(seq_vis_feat, encoded_lang)
-        image_features = image_features / image_features.norm(dim=-1, keepdim=True)
-        text_features = lang_features / lang_features.norm(dim=-1, keepdim=True)
+        with torch.amp.autocast(device_type=image_features.device.type, enabled=False):
+            image_features = F.normalize(image_features.float(), dim=-1, eps=1e-6)
+            text_features = F.normalize(lang_features.float(), dim=-1, eps=1e-6)
+            logit_scale = self.logit_scale.float().clamp(max=math.log(100.0)).exp()
+            logits_per_image = logit_scale * image_features @ text_features.t()
+            logits_per_text = logits_per_image.t()
 
-        logit_scale = self.logit_scale.exp()
-        logits_per_image = logit_scale * image_features @ text_features.t()
-        logits_per_text = logits_per_image.t()
-
-        labels = torch.arange(logits_per_image.shape[0], device=text_features.device)
-        loss = (cross_entropy(logits_per_image, labels) + cross_entropy(logits_per_text, labels)) / 2.0
+            labels = torch.arange(logits_per_image.shape[0], device=text_features.device)
+            loss = (cross_entropy(logits_per_image, labels) + cross_entropy(logits_per_text, labels)) / 2.0
         if skip_batch:
             loss = loss * 0.0
         return loss
