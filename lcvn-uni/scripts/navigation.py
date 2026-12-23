@@ -254,13 +254,13 @@ class NavigationDataset(datasets.GeneratorBasedBuilder):
     ):
         input_text = (
             "Task: Full Navigation Task\n"
-            "Description: Navigate from the start observation to the goal observation. "
-            "Start Observation: <image>\nGoal Observation: <image>\n"
+            "Description: Navigate by following the natural language instruction from the start observation. "
+            "Start Observation: <image>\n"
         )
         return {
             "input_text": input_text,
-            "input_imgs": [all_image_paths[0], all_image_paths[len_seq - 1]],
-            "input_img_paths": [all_image_paths[0], all_image_paths[len_seq - 1]],
+            "input_imgs": [all_image_paths[0]],
+            "input_img_paths": [all_image_paths[0]],
             "gt_next_action": "",
             "label_text": "",
             "label_imgs": [all_image_paths[len_seq - 1]],

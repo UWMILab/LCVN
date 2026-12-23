@@ -258,7 +258,7 @@ We prepare [`lcvn_ac_lang.ckpt`](https://huggingface.co/fly1113/LCVN_Model/blob/
 wget -c -P ../outputs https://huggingface.co/fly1113/LCVN_Model/resolve/main/lcvn_ac_lang.ckpt
 ```
 
-Or you can train from scratch on 4× A100 80GB GPUs for ~49 hours with the following command:
+Or you can train from scratch on 4× A100 80GB GPUs with the following command:
 
 ### Train
 

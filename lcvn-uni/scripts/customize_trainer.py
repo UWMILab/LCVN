@@ -1031,7 +1031,7 @@ class CustomizeSeq2SeqTrainer(Seq2SeqTrainer):
         return tokens_to_decode
 
     def _process_single_trajectory(self, raw_item: Dict, output_dir: str, model: Any,
-                                   action_gen_kwargs: Dict, viz_gen_kwargs: Dict) -> Dict[str, Any]:
+                                   action_gen_kwargs: Dict) -> Dict[str, Any]:
         # --- 1. Initialization ---
         unwrapped_model = self.accelerator.unwrap_model(model)
         base_anole = unwrapped_model.model if _is_peft_model(unwrapped_model) else unwrapped_model
@@ -1224,7 +1224,6 @@ class CustomizeSeq2SeqTrainer(Seq2SeqTrainer):
         summary_log = {
             "trajectory_id": traj_dirname,
             "input_start_img_path": raw_item['input_img_paths'][0],
-            "input_goal_img_path": raw_item['input_img_paths'][1],
             "ground_truth_goal_path": raw_item['label_img_paths'][0],
             "steps": current_trajectory_steps,
             **final_eval_record,
@@ -1286,7 +1285,6 @@ class CustomizeSeq2SeqTrainer(Seq2SeqTrainer):
                 cached_logs_by_id[traj_dirname] = {
                     "trajectory_id": traj_dirname,
                     "input_start_img_path": in_paths[0],
-                    "input_goal_img_path": in_paths[1] if len(in_paths) > 1 else in_paths[0],
                     "ground_truth_goal_path": lbl_paths[0] if lbl_paths else "",
                     "steps": steps,
                     **cached,
@@ -1307,12 +1305,6 @@ class CustomizeSeq2SeqTrainer(Seq2SeqTrainer):
         if self.is_world_process_zero():
             print(f"  Saving task-level results to: {output_dir}")
 
-        viz_generation_kwargs = {
-            "num_beams": 1,
-            "max_new_tokens": (self.accelerator.unwrap_model(model).model.image_token_num if _is_peft_model(self.accelerator.unwrap_model(model)) else self.accelerator.unwrap_model(model).image_token_num) + 20,
-            "temperature": 0.7,
-            "top_p": 0.9,
-        }
         action_generation_kwargs = self._gen_kwargs if hasattr(self, '_gen_kwargs') else {}
 
         rank = dist.get_rank() if dist.is_initialized() else 0
@@ -1337,7 +1329,6 @@ class CustomizeSeq2SeqTrainer(Seq2SeqTrainer):
                 output_dir,
                 model,
                 action_generation_kwargs,
-                viz_generation_kwargs,
             )
             shard_logs.append(result["summary_log"])
             if self.is_world_process_zero() and (pos_idx + 1) % 20 == 0:

@@ -61,8 +61,8 @@ DEFAULT_SR_MIN_RADIUS = 1.5
 
 def get_sr_min_radius(split_name: str) -> float:
     """Return SR distance floor: 2.5m for val_unseen / validation_unseen, else 1.5m."""
-    norm = str(split_name or "").strip().lower()
-    if norm in ("val_unseen", "validation_unseen"):
+    norm = str(split_name or "").replace("\\", "/").strip().lower()
+    if norm in ("val_unseen", "validation_unseen") or "/val_unseen/" in norm or "/validation_unseen/" in norm:
         return UNSEEN_SR_MIN_RADIUS
     return DEFAULT_SR_MIN_RADIUS
 

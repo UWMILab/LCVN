@@ -318,9 +318,7 @@ class LUMOS(pl.LightningModule):
         ac_obs_dim = perc_dim if use_encoded_obs_for_ac else latent_size
 
         if use_plan and distribution is not None:
-            if distribution.dist == "discrete":
-                plan_dim = int(distribution.class_size) * int(distribution.category_size)
-            elif distribution.dist == "continuous":
+            if distribution.dist == "continuous":
                 plan_dim = int(distribution.plan_features)
             else:
                 raise ValueError(f"Unsupported distribution type: {distribution.dist}")
@@ -676,8 +674,6 @@ class LUMOS(pl.LightningModule):
             )
             pr_dist = self.dist.get_dist(pr_state)
             z_expert = pr_dist.rsample()
-            if self.dist.dist == "discrete":
-                z_expert = torch.flatten(z_expert, start_dim=-2, end_dim=-1)
         else:
             pp_state = None
             pr_state = None
@@ -755,8 +751,6 @@ class LUMOS(pl.LightningModule):
             if self.use_plan:
                 assert pp_dist is not None
                 z_learner = pp_dist.rsample()
-                if self.dist.dist == "discrete":
-                    z_learner = torch.flatten(z_learner, start_dim=-2, end_dim=-1)
             else:
                 z_learner = None
 
@@ -866,14 +860,7 @@ class LUMOS(pl.LightningModule):
 
         if self.use_plan:
             pp_state = self.plan_proposal(codes[0], latent_goal)
-            if self.dist.dist == "continuous":
-                z_plan = pp_state.mean
-            else:
-                probs = torch.softmax(
-                    pp_state.logit.reshape(b_sz, self.dist.category_size, self.dist.class_size),
-                    dim=-1,
-                )
-                z_plan = torch.flatten(probs, start_dim=-2, end_dim=-1)
+            z_plan = pp_state.mean
 
             if gt_acts is not None:
                 pr_state, seq_feat = self.plan_recognition(
@@ -1272,9 +1259,7 @@ class LUMOS(pl.LightningModule):
         return entropy.mean() * self.eta
 
     def _state_to_float32(self, state: State) -> State:
-        if hasattr(state, "mean"):
-            return type(state)(state.mean.float(), state.std.float())
-        return type(state)(state.logit.float())
+        return type(state)(state.mean.float(), state.std.float())
 
     def kl_loss(self, pp_state: State, pr_state: State) -> Tensor:
         """Compute float32 balanced KL with linear warmup, free-bits on kl_rhs, and N(0, I) prior anchor."""
@@ -1412,13 +1397,8 @@ class LUMOS(pl.LightningModule):
 
         if self.use_plan:
             pp_state = self.plan_proposal(code_0, latent_goal)
-            if deterministic and self.dist.dist == "continuous":
+            if deterministic:
                 sampled_plan = pp_state.mean
-            elif deterministic and self.dist.dist == "discrete":
-                probs = torch.softmax(
-                    pp_state.logit.reshape(b_sz, self.dist.category_size, self.dist.class_size), dim=-1
-                )
-                sampled_plan = torch.flatten(probs, start_dim=-2, end_dim=-1)
             else:
                 sampled_plan = self.dist.sample_latent_plan(self.dist.get_dist(pp_state))
         else:
