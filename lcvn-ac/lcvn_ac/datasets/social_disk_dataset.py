@@ -22,6 +22,7 @@ class SocialDiskDataset(EpisodeDiskDataset):
         save_format: str = "npz",
         pretrain: bool = False,
         use_cached_data: bool = False,
+        sample_one_window_per_episode: bool = False,
         **kwargs: Any,
     ):
         super().__init__(
@@ -30,6 +31,7 @@ class SocialDiskDataset(EpisodeDiskDataset):
             save_format="npz",  # Force npz to avoid 'pt' in old configs causing errors
             pretrain=pretrain,
             use_cached_data=use_cached_data,
+            sample_one_window_per_episode=sample_one_window_per_episode,
             **kwargs,
         )
         logger.info("Initialized SocialDiskDataset to use cached feats and language indexing")

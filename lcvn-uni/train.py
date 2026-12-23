@@ -98,8 +98,12 @@ def init(args):
         warmup_steps=args.warmup_steps,
         bf16=args.bfloat16,
         bf16_full_eval=args.bfloat16,
+        gradient_checkpointing=args.gradient_checkpointing,
+        gradient_checkpointing_kwargs={"use_reentrant": False} if args.gradient_checkpointing else None,
         ddp_find_unused_parameters=False,
         dataloader_num_workers=args.dataloader_num_workers,
+        dataloader_pin_memory=bool(args.vq_cache_dir),
+        dataloader_persistent_workers=bool(args.vq_cache_dir and args.dataloader_num_workers > 0),
         logging_steps=logging_steps,
         logging_strategy="steps",
         disable_tqdm=False,
@@ -107,7 +111,6 @@ def init(args):
         predict_with_generate=training_cfg['model']['predict_with_generate'],
         generation_max_new_tokens=training_cfg['model']['generation_max_new_tokens'],
         generation_num_beams=training_cfg['model']['generation_num_beams'],
-        use_memory_bank_inference=args.use_memory_bank_inference,
     )
 
     if dist.is_initialized():
@@ -185,9 +188,13 @@ if __name__ == '__main__':
     parser.add_argument('--save_total_limit', type=int, default=5)
     parser.add_argument('--logging_steps', type=int, default=None)
     parser.add_argument('--eval_strategy', type=str, default=None)
-    parser.add_argument('--max_source_length', type=int, default=2048)
+    parser.add_argument('--max_source_length', type=int, default=3100)
     parser.add_argument('--augment_max_k', type=int, default=8)
     parser.add_argument('--dataloader_num_workers', type=int, default=0)
+    parser.add_argument('--vq_cache_dir', type=str, default=None)
+    parser.add_argument('--dynamic_padding', action='store_true')
+    parser.add_argument('--fast_loss', action='store_true')
+    parser.add_argument('--gradient_checkpointing', action='store_true')
 
     # input format argument
     parser.add_argument('--input_format', type=str, default="anole")
@@ -212,7 +219,6 @@ if __name__ == '__main__':
     # Precision argument: only support bfloat16, remove fp16
     parser.add_argument('--bfloat16', action='store_true', help='Whether to use bfloat16 precision')
 
-    parser.add_argument('--use_memory_bank_inference', action='store_true')
     args = parser.parse_args()
 
     if args.model in ['anole']:
@@ -278,13 +284,22 @@ if __name__ == '__main__':
         data_name="-".join(args.data),
         max_source_length=args.max_source_length,
         augment_max_k=args.augment_max_k,
+        vq_cache_dir=args.vq_cache_dir,
+        dynamic_padding=args.dynamic_padding,
     )
 
     training_args.generation_max_new_tokens = max_target_length + 100
     print(f"generation_max_new_tokens: {training_args.generation_max_new_tokens}")
 
+    from functools import partial
     from scripts.data_collator import customize_data_collator
     from scripts.customize_trainer import CustomizeSeq2SeqTrainer
+
+    data_collator_fn = (
+        partial(customize_data_collator, pad_token_id=int(processor.tokenizer.pad_token_id))
+        if args.dynamic_padding
+        else customize_data_collator
+    )
 
     training_args.label_smoothing_factor = 0.1
 
@@ -309,13 +324,15 @@ if __name__ == '__main__':
             bin_step=training_cfg['action_token_generation']['bin_step'],
         ),
         tokenizer=processor,
-        data_collator=customize_data_collator,
+        data_collator=data_collator_fn,
         train_dataset=tokenized_data['train'],
         eval_dataset=tokenized_data['eval'] if 'eval' in tokenized_data else tokenized_data['test'],
         eval_examples=eval_split if 'eval' in tokenized_data else test_split,
         wandb_run_dir=wandb_dir,
         image_loss_func=not args.no_perceptual_loss,
         action_cfg=training_cfg.get('action_token_generation'),
+        fast_loss=args.fast_loss,
+        val_split=args.val_split,
     )
 
     if training_args.local_rank <= 0:

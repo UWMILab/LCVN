@@ -285,6 +285,11 @@ class EMAOptimizer(torch.optim.Optimizer):
         if self.stream is not None:
             self.stream.wait_stream(torch.cuda.current_stream())
 
+        # Dynamic EMA decay warmup: flushes step-0 random init quickly (important for warm-start new heads)
+        effective_decay = min(
+            self.decay, (1.0 + self.current_step) / (10.0 + self.current_step)
+        )
+
         with torch.cuda.stream(self.stream):
             current_model_state = tuple(
                 param.data.to(self.device, non_blocking=True)
@@ -292,7 +297,7 @@ class EMAOptimizer(torch.optim.Optimizer):
             )
 
             if self.device.type == "cuda":
-                ema_update(self.ema_params, current_model_state, self.decay)
+                ema_update(self.ema_params, current_model_state, effective_decay)
 
         if self.device.type == "cpu":
             self.thread = threading.Thread(
@@ -300,7 +305,7 @@ class EMAOptimizer(torch.optim.Optimizer):
                 args=(
                     self.ema_params,
                     current_model_state,
-                    self.decay,
+                    effective_decay,
                     self.stream,
                 ),
             )

@@ -1,7 +1,7 @@
 _target_: lcvn_ac.behavior_models.encoders.goal_encoders.LanguageGoalEncoder
-in_features: 512
-hidden_size: 2048
-latent_goal_features: 32
-l2_normalize_goal_embeddings: False
-activation_function: ReLU #ELU
+in_features: 768
+hidden_size: 256
+latent_goal_features: 128
+l2_normalize_goal_embeddings: false
+activation_function: SiLU
 word_dropout_p: 0.0

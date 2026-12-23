@@ -51,6 +51,7 @@ class DiTBase(nn.Module):
         use_gradient_checkpointing: bool = False,
         use_language: bool = False,
         language_layers: Optional[list] = None,
+        ca_gate_init: float = 1.0,
     ):
         """
         Args:
@@ -138,6 +139,7 @@ class DiTBase(nn.Module):
                             mlp_ratio if self.variant != "factorized_attention" else None
                         ),
                         use_language=True,
+                        ca_gate_init=ca_gate_init,
                         rope=rope if self.pos_emb_type == "rope_3d" else None,
                     )
                 )
@@ -315,8 +317,12 @@ class DiTBase(nn.Module):
             zip(self.blocks, self.temporal_blocks or [None for _ in range(self.depth)])
         ):
             if hasattr(block, 'use_language') and block.use_language:
+                if isinstance(i_clip, tuple):
+                    _inst_ctx, _inst_mask = i_clip
+                else:
+                    _inst_ctx, _inst_mask = i_clip, None
                 execute_in_parallel(
-                    lambda x, c, batch_size: self.checkpoint(block, x, c, i_clip)
+                    lambda x, c, batch_size: self.checkpoint(block, x, c, _inst_ctx, _inst_mask)
                 )
             else:
                 execute_in_parallel(lambda x, c, batch_size: self.checkpoint(block, x, c))

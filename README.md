@@ -32,6 +32,9 @@
   <a href="https://huggingface.co/datasets/fly1113/LCVN" target="_blank">
     <img src="https://img.shields.io/badge/Dataset-LCVN_Dataset-yellow?logo=huggingface&logoColor=white">
   </a>
+  <a href="https://huggingface.co/fly1113/LCVN_Model/tree/main" target="_blank">
+    <img src="https://img.shields.io/badge/Model-LCVN_Model-blue?logo=huggingface&logoColor=white">
+  </a>
   <a href="https://www.codabench.org/competitions/18185/" target="_blank">
     <img src="https://img.shields.io/badge/Leaderboard-Codabench-orange">
   </a>
@@ -162,13 +165,13 @@ mkdir -p outputs
 
 ### Weights & Biases (wandb)
 
-Training uses [wandb](https://wandb.ai) for logging. Set up your account and log in before running any training, and set `wandb.entity=<YOUR_WANDB_ENTITY>` after logging in:
+`lcvn-wm/configurations/config.yaml` defaults to `wandb.mode=offline` for zero-login local/cluster runs. To enable cloud logging with [wandb](https://wandb.ai), log in and pass `WANDB_MODE=online` together with `wandb.entity=<YOUR_WANDB_ENTITY>`:
 
 ```bash
 wandb login
 ```
 
-If you do not have a wandb account or prefer to run without cloud logging, use offline mode by prepending `WANDB_MODE=offline` to any training command.
+You can keep `WANDB_MODE=offline` (or omit it) to run without cloud logging.
 
 ### Data Processing
 
@@ -179,7 +182,7 @@ cd lcvn-wm
 bash build_lcvn_pipeline.sh
 ```
 
-Or download the preprocessed files from Hugging Face to skip Steps 1–5: download [`vae.ckpt`](https://huggingface.co/fly1113/LCVN_Model/blob/main/vae.ckpt) and place it at `outputs/vae.ckpt`, and download [`metadata.tar`](https://huggingface.co/datasets/fly1113/LCVN/blob/main/metadata.tar) and [`vae_latents.tar`](https://huggingface.co/datasets/fly1113/LCVN/blob/main/vae_latents.tar) and extract them to `lcvn-wm/data/lcvn/metadata/` and `lcvn-wm/data/lcvn/latents/`, respectively. If you also plan to train **LCVN-AC**, run Step 6 once to build the AC feature cache (`RUN_STEP1=0 RUN_STEP2=0 RUN_STEP3=0 RUN_STEP4=0 RUN_STEP5=0 RUN_STEP6=1 bash build_lcvn_pipeline.sh`).
+Or download the preprocessed files from Hugging Face to skip Steps 1–6: download [`vae.ckpt`](https://huggingface.co/fly1113/LCVN_Model/blob/main/vae.ckpt) and place it at `outputs/vae.ckpt`, and download [`processed_lcvn.tar`](https://huggingface.co/datasets/fly1113/LCVN/blob/main/processed_lcvn.tar) and extract it to `lcvn-wm/data/lcvn/`.
 
 Expected processed layout under `LCVN/`:
 
@@ -188,7 +191,7 @@ outputs/vae.ckpt                                                      # trained 
 lcvn-wm/data/lcvn/
 ├── metadata/{training,validation_seen,validation_unseen}.pt          # trajectory metadata & conditions (LCVN-WM)
 ├── latents/{training,validation_seen,validation_unseen}/*_latent.pt  # VAE-encoded bfloat16 latents (LCVN-WM)
-└── {training,validation_seen,validation_unseen}/                     # cached features (LCVN-AC, built in Step 6)
+└── {training,validation_seen,validation_unseen}/                     # cached features (LCVN-AC)
 ```
 
 <details>
@@ -206,13 +209,19 @@ lcvn-wm/data/lcvn/
 </details>
 
 
+### Pretrained Checkpoints
+
+We prepare [`social_dit_xl_lang.ckpt`](https://huggingface.co/fly1113/LCVN_Model/blob/main/social_dit_xl_lang.ckpt) at [Hugging Face](https://huggingface.co/fly1113/LCVN_Model/tree/main), you can download and place it at `outputs/social_dit_xl_lang.ckpt` (alongside [`vae.ckpt`](https://huggingface.co/fly1113/LCVN_Model/blob/main/vae.ckpt) at `outputs/vae.ckpt`).
+
+Or you can train from scratch on 4× A100 80GB GPUs for ~42 hours with the following command:
+
 ### Train
 
 ```bash
-WANDB_MODE=online python -m main '+name=LcvnWM_Social_DiT_XL' dataset=lcvn algorithm=ldit_video_social experiment=video_generation dataset.split_name_map.validation=validation_seen +logger.wandb.log_model=False
+python -m main '+name=LcvnWM_Social_DiT_XL' dataset=lcvn algorithm=ldit_video_social experiment=video_generation dataset.split_name_map.validation=validation_seen +logger.wandb.log_model=False
 ```
 
-**Optional: log to a specific wandb entity** — append this argument to the end of the command above (separated by a space):
+**Optional: enable online wandb logging** — prepend `WANDB_MODE=online` and append:
 
 ```bash
 wandb.entity=<YOUR_WANDB_ENTITY>
@@ -226,7 +235,7 @@ load='"/path/to/checkpoint.ckpt"'
 
 > **Note:** The nested quotes are required by Hydra to parse paths containing `=`.
 
-The latest checkpoint is automatically copied to `outputs/social_dit_xl.ckpt` at the end of training. During training, `training` is always read from `lcvn-wm/data/lcvn/training/`, while the validation loader can be switched between `validation_seen` and `validation_unseen` through `dataset.split_name_map.validation=...`.
+The latest checkpoint is automatically copied to `outputs/social_dit_xl_lang.ckpt` at the end of training. During training, `training` is always read from `lcvn-wm/data/lcvn/training/`, while the validation loader can be switched between `validation_seen` and `validation_unseen` through `dataset.split_name_map.validation=...`.
 
 ### Evaluation
 
@@ -235,16 +244,16 @@ The current public LCVN release does not provide a separate `test` split. Use th
 **Validation on seen environments**
 
 ```bash
-WANDB_MODE=online python -m main '+name=LcvnWM_ValSeen' dataset=lcvn algorithm=ldit_video_social experiment=video_generation experiment.tasks=[validation] dataset.split_name_map.validation=validation_seen experiment.ema.enable=False load="../outputs/social_dit_xl.ckpt" +logger.wandb.log_model=False experiment.validation.limit_batch=4
+python -m main '+name=LcvnWM_ValSeen' dataset=lcvn algorithm=ldit_video_social experiment=video_generation experiment.tasks=[validation] dataset.split_name_map.validation=validation_seen experiment.ema.enable=True load="../outputs/social_dit_xl_lang.ckpt" +logger.wandb.log_model=False
 ```
 
 **Validation on unseen environments**
 
 ```bash
-WANDB_MODE=online python -m main '+name=LcvnWM_ValUnseen' dataset=lcvn algorithm=ldit_video_social experiment=video_generation experiment.tasks=[validation] dataset.split_name_map.validation=validation_unseen experiment.ema.enable=False load="../outputs/social_dit_xl.ckpt" +logger.wandb.log_model=False experiment.validation.limit_batch=4
+python -m main '+name=LcvnWM_ValUnseen' dataset=lcvn algorithm=ldit_video_social experiment=video_generation experiment.tasks=[validation] dataset.split_name_map.validation=validation_unseen experiment.ema.enable=True load="../outputs/social_dit_xl_lang.ckpt" +logger.wandb.log_model=False
 ```
 
-**Optional: log to a specific wandb entity** — append this argument to the end of either command above (separated by a space):
+**Optional: enable online wandb logging** — prepend `WANDB_MODE=online` and append:
 
 ```bash
 wandb.entity=<YOUR_WANDB_ENTITY>
@@ -263,53 +272,59 @@ cd ../lcvn-ac
 ```
 
 Before training, verify `config/train_dfot.yaml` has the correct checkpoint paths:
-- `dfot_checkpoint_path: ../outputs/social_dit_xl.ckpt`
+- `dfot_checkpoint_path: ../outputs/social_dit_xl_lang.ckpt`
 - `dfot_vae_checkpoint_path: ../outputs/vae.ckpt`
+
+### Pretrained Checkpoints
+
+We prepare [`lcvn_ac_lang.ckpt`](https://huggingface.co/fly1113/LCVN_Model/blob/main/lcvn_ac_lang.ckpt) at [Hugging Face](https://huggingface.co/fly1113/LCVN_Model/tree/main), you can download and place it at `../outputs/lcvn_ac_lang.ckpt`. We optimized the training speed of LCVN-AC, so some metrics may differ slightly from the paper.
+
+Or you can train from scratch on 4× A100 80GB GPUs for ~49 hours with the following command:
 
 ### Train
 
 **Default (4 GPUs):**
 
 ```bash
-LCVN_VAL_SPLIT_NAME=validation_seen ./train_ac.sh datamodule.batch_size=64
+LCVN_VAL_SPLIT_NAME=validation_seen ./train_ac.sh datamodule.batch_size=32
 ```
 
 **Single GPU:**
 
 ```bash
-LCVN_VAL_SPLIT_NAME=validation_seen NPROC=1 ./train_ac.sh datamodule.batch_size=64
+LCVN_VAL_SPLIT_NAME=validation_seen NPROC=1 ./train_ac.sh datamodule.batch_size=32
 ```
 
 **Resume from checkpoint (4 GPUs):**
 
 ```bash
-LCVN_VAL_SPLIT_NAME=validation_seen ./train_ac.sh datamodule.batch_size=64 ckpt_path=/path/to/model_weights/last.ckpt
+LCVN_VAL_SPLIT_NAME=validation_seen ./train_ac.sh datamodule.batch_size=32 ckpt_path=/path/to/model_weights/last.ckpt
 ```
 
 **Resume from checkpoint (single GPU):**
 
 ```bash
-LCVN_VAL_SPLIT_NAME=validation_seen NPROC=1 ./train_ac.sh datamodule.batch_size=64 ckpt_path=/path/to/model_weights/last.ckpt
+LCVN_VAL_SPLIT_NAME=validation_seen NPROC=1 ./train_ac.sh datamodule.batch_size=32 ckpt_path=/path/to/model_weights/last.ckpt
 ```
 
-AC training always reads training data from `lcvn-wm/data/lcvn/training/`. The validation side is switched by `LCVN_VAL_SPLIT_NAME`, so you can point it to either `validation_seen` or `validation_unseen` without touching the trainer logic. `ckpt_path=...` only controls which checkpoint to resume from; it is independent of the validation split choice.
+AC training reads training data from `datamodule.root_data_dir` (default `../lcvn-wm/data/lcvn`). The validation side is switched by `LCVN_VAL_SPLIT_NAME`, so you can point it to either `validation_seen` or `validation_unseen` without touching the trainer logic. `ckpt_path=...` only controls which checkpoint to resume from; it is independent of the validation split choice.
 
 `train_ac.sh` defaults to 4 GPUs. Set `NPROC=1` to run the same entrypoint on a single GPU; the wrapper will also switch `trainer.devices` to `1` automatically unless you explicitly override it. Training checkpoints are written by Hydra under `lcvn-ac/logs/dfot_training/.../model_weights/`, and the latest checkpoint is typically `model_weights/last.ckpt`.
 
 ### Evaluation
 
-The public release does not include a separate AC test split either, so evaluation should read from the processed validation split directly.
+The public release does not include a separate AC test split either, so evaluation should read from the processed validation split directly (`--stop-mode autonomous` by default):
 
 **Validation on seen environments**
 
 ```bash
-python -m lcvn_ac.scripts.test_single_trajectory_real_dfot ckpt_path=/path/to/model_weights/last.ckpt +eval_loader=validation datamodule.root_data_dir="${oc.env:PWD}/../lcvn-wm/data/lcvn" datamodule.val_split_name=validation_seen datamodule.batch_size=1 trainer.devices=1
+python scripts/eval_ac_4gpu.py --ckpt ../outputs/lcvn_ac_lang.ckpt --split validation_seen --output-json eval_val_seen.json
 ```
 
 **Validation on unseen environments**
 
 ```bash
-python -m lcvn_ac.scripts.test_single_trajectory_real_dfot ckpt_path=/path/to/model_weights/last.ckpt +eval_loader=validation datamodule.root_data_dir="${oc.env:PWD}/../lcvn-wm/data/lcvn" datamodule.val_split_name=validation_unseen datamodule.batch_size=1 trainer.devices=1
+python scripts/eval_ac_4gpu.py --ckpt ../outputs/lcvn_ac_lang.ckpt --split validation_unseen --output-json eval_val_unseen.json
 ```
 
 ---

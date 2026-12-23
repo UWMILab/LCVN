@@ -1,7 +1,7 @@
 import torch
 
 
-def lambda_return(rewards, values, lambda_=0.95, gamma=0.99, inverse=False):
+def lambda_return(rewards, values, lambda_=0.95, gamma=0.99, inverse=False, discounts=None):
     """
     \lambda return recursive definition, according to Dreamerv2 paper:
 
@@ -20,11 +20,15 @@ def lambda_return(rewards, values, lambda_=0.95, gamma=0.99, inverse=False):
     # ignores last reward and first value
     rewards_less_last = rewards[:-1]
     values_less_first = values[1:]
-    for r_t, v_tplus1 in zip(rewards_less_last[::-1], values_less_first[::-1]):
+    if discounts is None:
+        discounts_seq = [gamma] * len(rewards_less_last)
+    else:
+        discounts_seq = [torch.atleast_1d(discounts[i]) for i in range(len(rewards_less_last))]
+    for r_t, v_tplus1, d_t in zip(rewards_less_last[::-1], values_less_first[::-1], discounts_seq[::-1]):
         # Make sure participating tensors are at least 1D to keep shapes consistent
         r_t = torch.atleast_1d(r_t)
         v_tplus1 = torch.atleast_1d(v_tplus1)
-        R = r_t + gamma * ((1 - lambda_) * v_tplus1 + lambda_ * R)
+        R = r_t + d_t * ((1 - lambda_) * v_tplus1 + lambda_ * R)
         R = torch.atleast_1d(R)
         returns.insert(0, R)
     returns = torch.stack(returns)
@@ -61,7 +65,7 @@ def max_cos(input, target):
     norms = torch.cat((n_i, n_t), dim=-1)
     max_norm = torch.max(norms, dim=-1)[0]
     dot_prod = (input * target).sum(dim=-1)
-    max_cos = dot_prod / torch.square(max_norm)
+    max_cos = dot_prod / (torch.square(max_norm) + 1e-8)
 
     return max_cos
 

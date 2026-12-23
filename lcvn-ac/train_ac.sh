@@ -12,8 +12,8 @@ TRAINER_DEVICES="${TRAINER_DEVICES:-$NPROC}"
 EXTRA_ARGS=(
   "datamodule.train_split_name=${TRAIN_SPLIT_NAME}"
   "datamodule.val_split_name=${VAL_SPLIT_NAME}"
-  "behavior_model.lcvn_worldmodel.dfot_checkpoint_path=../outputs/social_dit_xl.ckpt"
-  "behavior_model.lcvn_worldmodel.dfot_vae_checkpoint_path=../outputs/vae.ckpt"
+  "behavior_model.lcvn_worldmodel.dfot_checkpoint_path=${DFOT_CKPT:-../outputs/social_dit_xl_lang.ckpt}"
+  "behavior_model.lcvn_worldmodel.dfot_vae_checkpoint_path=${DFOT_VAE_CKPT:-../outputs/vae.ckpt}"
   "trainer.devices=${TRAINER_DEVICES}"
 )
 

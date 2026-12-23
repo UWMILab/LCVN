@@ -157,6 +157,8 @@ class BaseLightningExperiment(BaseExperiment):
                     filename = None
                     if "vae" in self.algo_name:
                         filename = "vae.ckpt"
+                    elif self.algo_name == "ldit_video_social_lang":
+                        filename = "social_dit_xl_lang.ckpt"
                     elif "ldit" in self.algo_name:
                         filename = "social_dit_xl.ckpt"
                     else:
@@ -180,6 +182,8 @@ class BaseLightningExperiment(BaseExperiment):
                                     pass
                             print(f"[AutoCopy] Failed to copy checkpoint: {e}")
         algo_name = self.root_cfg.algorithm.get("_name", "")
+        if algo_name == "ldit_video_social" and self.root_cfg.algorithm.get("use_language", False):
+            algo_name = "ldit_video_social_lang"
         callbacks.append(AutoCopyCheckpointCallback(algo_name))
         # -------------------------------------
 

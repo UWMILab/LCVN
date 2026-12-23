@@ -15,10 +15,14 @@ algorithm:
     hidden_size: 1152
     num_heads: 16
   mlp_encoder:
+    dx_dim: 352
+    dy_dim: 352
+    dyaw_dim: 352
+    dt_dim: 96
+    freq_dim: 256
+    freq_scale: 100.0
+    max_period: 200.0
     output_dim: 1152
-    linear_hidden_dim: 1144
-    angular_hidden_dim: 1144
-    dt_hidden_dim: 8
   optimizer_beta: [0.9, 0.95]
   lr_scheduler:
     num_warmup_steps: 5000

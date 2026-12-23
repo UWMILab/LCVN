@@ -5,13 +5,6 @@ import torch
 import importlib.metadata
 import re
 
-from evo.core.trajectory import PoseTrajectory3D
-from evo.core import sync
-from evo.core import metrics
-import evo.main_ape as main_ape
-import evo.main_rpe as main_rpe
-from evo.core.metrics import PoseRelation
-
 from transformers import Trainer, Seq2SeqTrainer
 
 from transformers.utils import is_peft_available
@@ -41,10 +34,13 @@ from transformers.trainer_utils import PredictionOutput, speed_metrics
 from scripts.training_arguments import WrappedSeq2SeqTrainingArguments
 from scripts.postprocess_logits_utils import split_token_sequence
 import torch.distributed as dist
-from scripts.action_utils import generate_bin_tokens, extract_bin_values, DATASET_RANGES, DEFAULT_RANGES, action_to_text, get_dataset_ranges_by_path, wrap_angle_rad
-from lcvnuni.memory_bank import MemoryBankAnoleForConditionalGeneration
+from scripts.action_utils import generate_bin_tokens, extract_bin_values, get_dataset_ranges_by_path, action_to_text, ego_to_world_delta
 from scripts.prompt_builder import build_instruction_prompt
-from scripts.metrics import coords_to_evo_traj, eval_ate_rpe, ImageMetricsCalculator
+from scripts.metrics import (
+    ImageMetricsCalculator,
+    evaluate_episode_track1,
+    get_sr_min_radius,
+)
 
 
 _is_torch_generator_available = False
@@ -122,228 +118,6 @@ def get_concat_h(im1, im2):
     dst.paste(im2, (im1.width, 0))
     return dst
 
-class MemoryBankManager:
-    def __init__(self, model: nn.Module, trainer, use_memory_bank_inference: bool):
-        self.model = model
-        self.trainer = trainer # To access is_world_process_zero
-        self.is_enabled = use_memory_bank_inference
-        self.current_step = 0
-    
-    def is_world_process_zero(self):
-        """Helper method to access the trainer's is_world_process_zero."""
-        return self.trainer.is_world_process_zero()
-
-    def setup_for_trajectory(self, traj_dirname: str):
-        """Prepares the memory bank for a new trajectory."""
-        if not self.is_enabled:
-            return
-
-        # Reset memory bank for each trajectory to ensure independence
-        if hasattr(self.model, 'reset_memory_bank'):
-            self.model.reset_memory_bank()
-            if self.is_world_process_zero():
-                print(f"  Intra-step memory bank reset for trajectory {traj_dirname}")
-        elif hasattr(self.model, 'memory_bank_initialized'):
-            # Fallback: manually reset memory bank state
-            self.model.memory_bank_initialized = False
-            if hasattr(self.model, 'model') and hasattr(self.model.model, 'model') and hasattr(self.model.model.model, 'layers'):
-                for layer in self.model.model.model.layers:
-                    if hasattr(layer, 'self_attn') and hasattr(layer.self_attn, 'reset_memory_bank'):
-                        layer.self_attn.reset_memory_bank()
-            if self.is_world_process_zero():
-                print(f"  Fallback intra-step memory bank reset for trajectory {traj_dirname}")
-        
-        # Reset global cross-step memory bank for each trajectory
-        if hasattr(self.model, 'reset_global_memory_bank'):
-            self.model.reset_global_memory_bank()
-            if self.is_world_process_zero():
-                print(f"  Cross-step memory bank reset for trajectory {traj_dirname}")
-        
-        # Enable global memory bank functionality
-        if hasattr(self.model, 'enable_global_memory_bank'):
-            self.model.enable_global_memory_bank()
-            if self.is_world_process_zero():
-                print(f"  Global memory bank enabled for trajectory {traj_dirname}")
-        
-        # Enable memory bank functionality if available
-        if hasattr(self.model, 'enable_memory_bank'):
-            self.model.enable_memory_bank()
-            if self.is_world_process_zero():
-                print(f"  Memory bank functionality enabled for trajectory {traj_dirname}")
-        
-        self.current_step = 0
-
-    def start_new_step(self):
-        """Prepares for a new step within a trajectory."""
-        if not self.is_enabled:
-            return
-        
-        self.current_step += 1
-        if self.is_world_process_zero():
-            print(f"\n=== Step {self.current_step} Action Prediction Substep ===")
-        
-        # Reset intra memory bank for action prediction substep (but keep cross memory bank)
-        if hasattr(self.model, 'reset_memory_bank'):
-            self.model.reset_memory_bank()
-            if self.is_world_process_zero():
-                print(f"  Step {self.current_step}: intra memory bank reset for action prediction")
-    
-    def get_action_kwargs(self, action_inputs, action_gen_kwargs, step):
-        if not self.is_enabled:
-            return action_gen_kwargs
-        
-        # Check for memory bank initialization (third pair of 8197 and 8196 tokens)
-        input_ids_list = action_inputs['input_ids'][0].tolist()
-        # Always try to initialize memory bank for each step (intra-step memory bank)
-        if hasattr(self.model, 'initialize_memory_bank') and not getattr(self.model, 'memory_bank_initialized', False):
-            
-            # Count pairs of 8197 and 8196 tokens
-            pairs_count = 0
-            i = 0
-            while i < len(input_ids_list) - 1:
-                if input_ids_list[i] == 8197:
-                    for j in range(i + 1, len(input_ids_list)):
-                        if input_ids_list[j] == 8196:
-                            pairs_count += 1
-                            i = j
-                            break
-                    else:
-                        break
-                i += 1
-              
-            # Initialize memory bank if we have at least 3 pairs, or fallback to any image tokens
-            should_initialize = False
-            init_method = ""
-            
-            if pairs_count >= 2:
-                should_initialize = True
-                init_method = f"special token pairs (found {pairs_count})"
-            
-            if should_initialize:
-                if self.is_world_process_zero():
-                    print(f"  Step {step+1}: Initializing memory bank using {init_method}")
-
-                # try:
-                self.model.initialize_memory_bank(
-                    input_ids=action_inputs['input_ids'],
-                    pixel_values=action_inputs['pixel_values'],
-                    attention_mask=action_inputs['attention_mask']
-                )
-                if self.is_world_process_zero():
-                    print(f"  Step {step+1}: Memory bank initialization completed successfully")
-                    # Print memory bank storage details if available
-                    if hasattr(self.model, 'model') and hasattr(self.model.model, 'model') and hasattr(self.model.model.model, 'layers'):
-                        for layer_idx, layer in enumerate(self.model.model.model.layers):
-                            if hasattr(layer, 'self_attn') and hasattr(layer.self_attn, 'stored_keys'):
-                                if layer.self_attn.stored_keys is not None:
-                                    print(f"    - Layer {layer_idx}: Stored keys shape: {layer.self_attn.stored_keys.shape}")
-                                    print(f"    - Layer {layer_idx}: Stored values shape: {layer.self_attn.stored_values.shape}")
-                                    print(f"    - Layer {layer_idx}: Memory bank storage size: {layer.self_attn.stored_keys.numel() + layer.self_attn.stored_values.numel()} elements")
-                # except Exception as e:
-                #     if self.is_world_process_zero():
-                #         print(f"  Warning: Memory bank initialization failed: {e}")
-            else:
-                if self.is_world_process_zero():
-                    print(f"  Step {step+1}: Warning - No suitable tokens found for memory bank initialization")
-        
-        # Print memory bank usage details before generation
-        if hasattr(self.model, 'memory_bank_initialized') and self.model.memory_bank_initialized:
-            if self.is_world_process_zero():
-                print(f"  Step {step+1}: Using memory bank for action generation")
-
-                # Print stored K,V sizes if available
-                if hasattr(self.model, 'model') and hasattr(self.model.model, 'model') and hasattr(self.model.model.model, 'layers'):
-                    for layer_idx, layer in enumerate(self.model.model.model.layers):
-                        if hasattr(layer, 'self_attn') and hasattr(layer.self_attn, 'stored_keys'):
-                            if layer.self_attn.stored_keys is not None:
-                                print(f"    - Layer {layer_idx}: Using stored K shape: {layer.self_attn.stored_keys.shape}")
-                                print(f"    - Layer {layer_idx}: Using stored V shape: {layer.self_attn.stored_values.shape}")
-        
-        with torch.amp.autocast(device_type='cuda', dtype=self.model.dtype):
-            # Two-phase action generation with memory bank
-            action_gen_kwargs_with_memory = action_gen_kwargs.copy()
-            # Remove any existing memory bank parameters to avoid conflicts
-            action_gen_kwargs_with_memory.pop('use_memory_bank', None)
-            action_gen_kwargs_with_memory.pop('is_memory_bank_init', None)
-            action_gen_kwargs_with_memory.pop('current_step', None)
-            action_gen_kwargs_with_memory.pop('current_substep', None)
-            action_gen_kwargs_with_memory.pop('use_global_memory_bank', None)
-            
-            # Use global memory bank if we have previous steps (current_step > 1)
-            use_global_mb = self.current_step > 1
-            
-            # Phase 1: Initialize memory bank (dummy generation to extract K,V)
-            init_kwargs = action_gen_kwargs_with_memory.copy()
-            init_kwargs.update({
-                'use_memory_bank': True,
-                'is_memory_bank_init': True,  # Initialize memory bank
-                'current_step': self.current_step,
-                'current_substep': 'action',
-                'use_global_memory_bank': False,  # Don't use global during init
-                'max_new_tokens': 1  # Minimal generation for initialization
-            })
-            
-            if self.is_world_process_zero():
-                print(f"  Step {step+1}: Memory bank initialization phase")
-            _ = self.model.generate(**action_inputs, **init_kwargs)
-            
-            # Phase 2: Actual action generation using initialized memory bank
-            gen_kwargs = action_gen_kwargs_with_memory.copy()
-            gen_kwargs.update({
-                'use_memory_bank': True,
-                'is_memory_bank_init': False,  # Use existing memory bank
-                'current_step': self.current_step,
-                'current_substep': 'action',
-                'use_global_memory_bank': use_global_mb
-            })
-            
-            if self.is_world_process_zero():
-                print(f"  Step {step+1}: Action generation using memory bank (global: {use_global_mb})")
-            return gen_kwargs
-            
-    def get_viz_kwargs(self, viz_inputs, viz_gen_kwargs, step):
-        if not self.is_enabled:
-            return viz_gen_kwargs
-        if self.is_world_process_zero():
-            print(f"\n=== Step {self.current_step} Visualization Substep ===")
-        
-        
-        with torch.amp.autocast(device_type='cuda', dtype=self.model.dtype):
-            # Enable memory bank for visualization generation
-            viz_gen_kwargs_with_memory = viz_gen_kwargs.copy()
-            # Use global memory bank for visualization (always available since we're in step >= 1)
-            use_global_mb_viz = self.current_step >= 1
-            viz_gen_kwargs_with_memory.update({
-                'use_memory_bank': True,
-                'is_memory_bank_init': False,  # Use existing memory bank for visualization
-                'current_step': self.current_step,
-                'current_substep': 'visualization',
-                'use_global_memory_bank': use_global_mb_viz
-            })
-            return viz_gen_kwargs_with_memory
-
-    def store_step_memory(self):
-        """Stores the current step's K,V pairs into the global memory bank."""
-        if not self.is_enabled:
-            return
-            
-        # Store current step's intra-step K,V to global cross-step memory bank
-        # This happens after both action prediction and visualization substeps are completed
-        if hasattr(self.model, 'store_to_global_memory_bank'):
-            self.model.store_to_global_memory_bank(self.current_step)
-            if self.is_world_process_zero():
-                print(f"  Step {self.current_step}: Stored intra-step K,V to global memory bank")
-    
-                if hasattr(self.model, 'model') and hasattr(self.model.model, 'model') and hasattr(self.model.model.model, 'layers'):
-                    for layer_idx, layer in enumerate(self.model.model.model.layers):
-                        if hasattr(layer, 'self_attn') and hasattr(layer.self_attn, 'global_stored_keys'):
-                            if len(layer.self_attn.global_stored_keys) > 0:
-                                print(f"    - Layer {layer_idx}: Global memory bank now has {len(layer.self_attn.global_stored_keys)} steps")
-                                print(f"    - Layer {layer_idx}: Latest stored K shape: {layer.self_attn.global_stored_keys[-1].shape}")
-                                print(f"    - Layer {layer_idx}: Latest stored V shape: {layer.self_attn.global_stored_values[-1].shape}")
-                                break  # Only print for first layer to avoid spam
-
-
 
 class CustomizeSeq2SeqTrainer(Seq2SeqTrainer):
     def __init__(
@@ -355,6 +129,8 @@ class CustomizeSeq2SeqTrainer(Seq2SeqTrainer):
             wandb_run_dir: Optional[str] = None,
             image_loss_func: Optional[torch.nn.Module],
             action_cfg: Optional[Dict] = None,
+            fast_loss: bool = False,
+            val_split: Optional[str] = None,
             **kwargs,
     ):
         super().__init__(*args, **kwargs)
@@ -365,6 +141,8 @@ class CustomizeSeq2SeqTrainer(Seq2SeqTrainer):
         self.wandb_run_dir = wandb_run_dir
 
         self.image_loss_func = image_loss_func
+        self.fast_loss = bool(fast_loss)
+        self.val_split = val_split
 
         if action_cfg:
             self.action_cfg = action_cfg
@@ -519,8 +297,12 @@ class CustomizeSeq2SeqTrainer(Seq2SeqTrainer):
         if test_examples and test_examples[0].get('train_task') == 'task_level_evaluation':
             if predict_task == "task_level_evaluation":
                 metrics = self.task_level_evaluation_loop(test_dataset, test_examples, metric_key_prefix)
-            if predict_task == "rollout_evaluation":
-                metrics = self.run_gt_action_rollout(test_dataset, test_examples, metric_key_prefix)
+            elif predict_task == "rollout_evaluation":
+                raise NotImplementedError(
+                    "rollout_evaluation is not supported; use --do_task_level_eval."
+                )
+            else:
+                raise ValueError(f"Unsupported predict_task for task_level_evaluation: {predict_task}")
             return PredictionOutput(predictions=None, sketches=None, label_ids=None, metrics=metrics)
 
         # memory metrics - must set up as early as possible
@@ -705,12 +487,88 @@ class CustomizeSeq2SeqTrainer(Seq2SeqTrainer):
                 logs["discrepancy_loss"] = round(self._last_discrepancy_loss, 4)
         super().log(logs)
 
+    def _compute_fast_loss(self, model, inputs, labels):
+        unwrapped_model = self.accelerator.unwrap_model(model)
+        base_anole = unwrapped_model.model if _is_peft_model(unwrapped_model) else unwrapped_model
+
+        outputs = model(
+            **inputs,
+            labels=labels,
+            use_cache=False,
+            output_hidden_states=False,
+            supervised_logits_only=True,
+        )
+
+        shift_labels = labels[:, 1:]
+        valid_mask = shift_labels != -100
+        sup_labels = shift_labels[valid_mask]
+        sup_logits = outputs.logits  # [N_sup, vocab_size] in float32
+
+        if sup_labels.numel() == 0:
+            return sup_logits.sum() * 0.0, outputs
+
+        # Exact HF LabelSmoother formula on supervised tokens only
+        eps = float(self.args.label_smoothing_factor or 0.0)
+        log_probs = -nn.functional.log_softmax(sup_logits, dim=-1)
+        nll_loss = log_probs.gather(dim=-1, index=sup_labels.unsqueeze(-1)).squeeze(-1).mean()
+        if eps > 0.0:
+            smooth_loss = log_probs.sum(dim=-1).mean()
+            eps_i = eps / sup_logits.size(-1)
+            loss = (1.0 - eps) * nll_loss + eps_i * smooth_loss
+        else:
+            loss = nll_loss
+
+        dev = labels.device
+        if dev not in self._cached_vocab_tensors:
+            self._cached_vocab_tensors[dev] = {
+                "dx": torch.tensor(self._dx_id_list, device=dev, dtype=torch.long),
+                "dy": torch.tensor(self._dy_id_list, device=dev, dtype=torch.long),
+                "dyaw": torch.tensor(self._dyaw_id_list, device=dev, dtype=torch.long),
+                "bpe": torch.tensor(base_anole.bpe_indices, device=dev, dtype=torch.long),
+            }
+        vt = self._cached_vocab_tensors[dev]
+
+        def compute_bin_ce(bin_ids_tensor):
+            mask = torch.isin(sup_labels, bin_ids_tensor)
+            if mask.any():
+                return nn.functional.cross_entropy(sup_logits[mask], sup_labels[mask])
+            return None
+
+        loss_components = [
+            l for l in (compute_bin_ce(vt["dx"]), compute_bin_ce(vt["dy"]), compute_bin_ce(vt["dyaw"])) if l is not None
+        ]
+        if loss_components:
+            bc_loss = sum(loss_components) / len(loss_components)
+            loss = loss + bc_loss
+            self._last_bc_loss = float(bc_loss.detach())
+
+        if self.image_loss_func:
+            image_mask = torch.isin(sup_labels, vt["bpe"])
+            if image_mask.any():
+                image_labels = sup_labels[image_mask]
+                image_logits = sup_logits[image_mask]
+                vis_img_tokens = base_anole.model.convert_bpe2img_tokens(image_labels).reshape(-1).to(torch.int64)
+                image_probs = nn.functional.softmax(image_logits[:, vt["bpe"]], dim=-1)
+                # Direct row indexing replaces redundant one_hot(8192) @ codebook_sim_matrix matmul
+                label_sim_matrix = base_anole.codebook_sim_matrix[vis_img_tokens]
+                discrepancy_loss = torch.mean(torch.sum(label_sim_matrix * image_probs.to(torch.bfloat16), dim=-1))
+                loss = loss + discrepancy_loss
+                self._last_discrepancy_loss = float(discrepancy_loss.detach())
+
+        return loss, outputs
+
     def compute_loss(self, model, inputs, return_outputs=False):
         """
         How the loss is computed by Trainer. By default, all models return the loss in the first element.
 
         Subclass and override for custom behavior.
         """
+        if getattr(self, "fast_loss", False) and "labels" in inputs:
+            labels = inputs.pop("labels")
+            inputs.pop("img_label", None)
+            loss, outputs = self._compute_fast_loss(model, inputs, labels)
+            return (loss, outputs) if return_outputs else loss
+
         # if self.label_smoother is not None and "labels" in inputs:
         if "labels" in inputs:
             labels = inputs.pop("labels")
@@ -775,34 +633,35 @@ class CustomizeSeq2SeqTrainer(Seq2SeqTrainer):
  
             loss = outputs["loss"] if isinstance(outputs, dict) else outputs[0]
  
-        dev = labels.device
-        if dev not in self._cached_vocab_tensors:
-            self._cached_vocab_tensors[dev] = {
-                "dx": torch.tensor(self._dx_id_list, device=dev, dtype=torch.long),
-                "dy": torch.tensor(self._dy_id_list, device=dev, dtype=torch.long),
-                "dyaw": torch.tensor(self._dyaw_id_list, device=dev, dtype=torch.long),
-                "bpe": torch.tensor(unwrapped_model.model.bpe_indices, device=dev, dtype=torch.long),
-            }
-        image_mask = torch.isin(labels, self._cached_vocab_tensors[dev]["bpe"])
+        if labels is not None:
+            dev = labels.device
+            if dev not in self._cached_vocab_tensors:
+                self._cached_vocab_tensors[dev] = {
+                    "dx": torch.tensor(self._dx_id_list, device=dev, dtype=torch.long),
+                    "dy": torch.tensor(self._dy_id_list, device=dev, dtype=torch.long),
+                    "dyaw": torch.tensor(self._dyaw_id_list, device=dev, dtype=torch.long),
+                    "bpe": torch.tensor(unwrapped_model.model.bpe_indices, device=dev, dtype=torch.long),
+                }
+            image_mask = torch.isin(labels, self._cached_vocab_tensors[dev]["bpe"])
 
-        if torch.any(image_mask) and self.image_loss_func:
-            # use image_mask to retrieve image tokens from labels and logits distribution from output.logits as well
-            image_labels = labels[image_mask]
-            image_logits = outputs.logits[:, :-1, :][image_mask[:, 1:], :]
+            if torch.any(image_mask) and self.image_loss_func:
+                # use image_mask to retrieve image tokens from labels and logits distribution from output.logits as well
+                image_labels = labels[image_mask]
+                image_logits = outputs.logits[:, :-1, :][image_mask[:, 1:], :]
 
-            # for image tokens in the labels, we use model.model.model.convert_bpe2img_tokens to convert it back to visual token indices
-            vis_img_tokens = unwrapped_model.model.model.convert_bpe2img_tokens(image_labels)
-            # for logits distributions from outputs.logits, we retrieve the corresponding indices from 60k dimensions 1) using torch matmul or 2) just retrieve
-            image_probs = torch.nn.functional.softmax(image_logits[:, unwrapped_model.model.bpe_indices], dim=-1)
+                # for image tokens in the labels, we use model.model.model.convert_bpe2img_tokens to convert it back to visual token indices
+                vis_img_tokens = unwrapped_model.model.model.convert_bpe2img_tokens(image_labels)
+                # for logits distributions from outputs.logits, we retrieve the corresponding indices from 60k dimensions 1) using torch matmul or 2) just retrieve
+                image_probs = torch.nn.functional.softmax(image_logits[:, unwrapped_model.model.bpe_indices], dim=-1)
 
-            label_one_hot = torch.nn.functional.one_hot(vis_img_tokens.reshape(-1).to(torch.int64), num_classes=unwrapped_model.model.model.vqmodel.quantize.embedding.weight.shape[0]).to(torch.bfloat16)
-            label_sim_matrix = torch.matmul(label_one_hot.to(unwrapped_model.device), unwrapped_model.model.codebook_sim_matrix)
-            discrepancy_loss = torch.mean(torch.sum(label_sim_matrix * image_probs.to(torch.bfloat16), -1))
-            # print(f"[DEBUG] discrepancy_loss: {discrepancy_loss}")
+                label_one_hot = torch.nn.functional.one_hot(vis_img_tokens.reshape(-1).to(torch.int64), num_classes=unwrapped_model.model.model.vqmodel.quantize.embedding.weight.shape[0]).to(torch.bfloat16)
+                label_sim_matrix = torch.matmul(label_one_hot.to(unwrapped_model.device), unwrapped_model.model.codebook_sim_matrix)
+                discrepancy_loss = torch.mean(torch.sum(label_sim_matrix * image_probs.to(torch.bfloat16), -1))
+                # print(f"[DEBUG] discrepancy_loss: {discrepancy_loss}")
 
-            loss += discrepancy_loss
-            
-            self._last_discrepancy_loss = float(discrepancy_loss.detach())
+                loss += discrepancy_loss
+
+                self._last_discrepancy_loss = float(discrepancy_loss.detach())
 
 
         return (loss, outputs) if return_outputs else loss
@@ -1172,8 +1031,7 @@ class CustomizeSeq2SeqTrainer(Seq2SeqTrainer):
         return tokens_to_decode
 
     def _process_single_trajectory(self, raw_item: Dict, output_dir: str, model: Any,
-                                   action_gen_kwargs: Dict, viz_gen_kwargs: Dict,
-                                   manager: MemoryBankManager) -> Dict[str, Any]:
+                                   action_gen_kwargs: Dict, viz_gen_kwargs: Dict) -> Dict[str, Any]:
         # --- 1. Initialization ---
         unwrapped_model = self.accelerator.unwrap_model(model)
         base_anole = unwrapped_model.model if _is_peft_model(unwrapped_model) else unwrapped_model
@@ -1182,14 +1040,12 @@ class CustomizeSeq2SeqTrainer(Seq2SeqTrainer):
         if self.is_world_process_zero():
             print(f"\n--- Processing Trajectory {traj_dirname} ---")
 
-        manager.setup_for_trajectory(traj_dirname)
-
         traj_output_dir = os.path.join(output_dir, traj_dirname)
         os.makedirs(traj_output_dir, exist_ok=True)
 
         start_pose = raw_item['coords'][0]
-        current_pose = list(start_pose)  # [x, y, yaw]
-        predicted_coords = [list(start_pose)]
+        current_pose = [float(start_pose[0]), float(start_pose[1]), float(start_pose[2])]  # [x, y, yaw]
+        predicted_coords = [list(current_pose)]
 
         gt_coords_arr = np.array(raw_item['coords'], dtype=np.float64)
         gt_goal_pos = gt_coords_arr[-1, :2] if len(gt_coords_arr) > 1 else None
@@ -1202,33 +1058,35 @@ class CustomizeSeq2SeqTrainer(Seq2SeqTrainer):
 
         start_img = raw_item['input_imgs'][0].convert("RGB")
         current_observation = self._sanitize_generated_image(start_img)
+        prev_observation = current_observation
+        prev_action = [0.0, 0.0, 0.0]
 
         instruction = raw_item.get('instruction', "")
-        start_pose_str = f"Starting Point Coordinate: x={start_pose[0]:.3f}, y={start_pose[1]:.3f}, yaw={start_pose[2]:.3f}\n"
 
         current_trajectory_steps = []
-        max_steps = 26
+        max_steps = 64
         all_actions = []
+        all_ego_actions = []
         all_decoded = []
 
         ranges = get_dataset_ranges_by_path(raw_item['input_img_paths'][0])
-        dxy_range, dyaw_range = ranges['dxy'], ranges['dyaw']
+        dxy_range, dyaw_range = tuple(ranges['dxy']), tuple(ranges['dyaw'])
 
         # --- 2. Autoregressive Rollout Loop ---
         for step in range(max_steps):
             step_log = {"step": step + 1}
-            manager.start_new_step()
 
+            current_action_str = action_to_text(prev_action)
             joint_prompt = build_instruction_prompt(
-                start_pose_str=start_pose_str,
+                instruction_str=instruction,
+                current_action_str=current_action_str,
                 dxy_range=dxy_range,
                 dyaw_range=dyaw_range,
-                instruction_str=instruction,
             )
 
             joint_inputs = self.tokenizer(
                 text=[joint_prompt],
-                images=[start_img, current_observation],
+                images=[start_img, prev_observation, current_observation],
                 truncation=False,
                 return_tensors="pt"
             ).to(base_anole.device)
@@ -1237,9 +1095,9 @@ class CustomizeSeq2SeqTrainer(Seq2SeqTrainer):
 
             joint_gen_kwargs = action_gen_kwargs.copy()
             joint_gen_kwargs["max_new_tokens"] = base_anole.image_token_num + 50
-            joint_gen_kwargs = manager.get_action_kwargs(joint_inputs, joint_gen_kwargs, step)
 
-            with torch.amp.autocast(device_type='cuda', dtype=base_anole.dtype):
+            device_type = "cuda" if torch.cuda.is_available() and base_anole.device.type == "cuda" else "cpu"
+            with torch.amp.autocast(device_type=device_type, dtype=base_anole.dtype):
                 joint_outputs = unwrapped_model.generate(**joint_inputs, **joint_gen_kwargs)
 
             # --- 3. Parse Joint Output (split strictly by BOI token ID, not "<image>") ---
@@ -1276,10 +1134,14 @@ class CustomizeSeq2SeqTrainer(Seq2SeqTrainer):
 
             all_actions.append(action_string)
 
-            current_pose[0] += dx
-            current_pose[1] += dy
-            current_pose[2] = wrap_angle_rad(current_pose[2] + dyaw)
-            predicted_coords.append(list(current_pose))
+            if not is_stop:
+                dx_w, dy_w, dyaw_w = ego_to_world_delta([dx, dy, dyaw], current_pose[2])
+                current_pose[0] += dx_w
+                current_pose[1] += dy_w
+                # Accumulate heading without wrapping to [-pi, pi) per Track 1 specification
+                current_pose[2] += dyaw_w
+                predicted_coords.append(list(current_pose))
+                all_ego_actions.append([float(dx), float(dy), float(dyaw)])
 
             save_path = os.path.join(traj_output_dir, f"step_{step+1}_observation.png")
             new_obs_img = self._parse_and_save_image(joint_outputs[0], unwrapped_model, self.tokenizer, save_path)
@@ -1299,46 +1161,59 @@ class CustomizeSeq2SeqTrainer(Seq2SeqTrainer):
                         print("  Max steps reached. Ending trajectory.")
                 break
 
+            prev_observation = current_observation
             current_observation = self._sanitize_generated_image(new_obs_img)
-            manager.store_step_memory()
+            prev_action = [float(dx), float(dy), float(dyaw)]
 
-        # --- 5. Trajectory Metrics (ATE/RPE/SR) ---
-        final_position = np.array(current_pose[:2], dtype=np.float64)
-        distance_to_goal = float(np.linalg.norm(final_position - gt_goal_pos)) if gt_goal_pos is not None else None
-        success_per_traj = (
-            float(distance_to_goal < traj_mean_step)
-            if (distance_to_goal is not None and not np.isnan(traj_mean_step))
-            else float('nan')
-        )
-
+        # --- 5. Track 1 Trajectory Metrics (score, frf, htf, rpe, sr, ate) ---
         pred_coords_arr = np.array(predicted_coords, dtype=np.float64)
-        ate, rpe_trans, rpe_rot = float('nan'), float('nan'), float('nan')
-
-        if len(pred_coords_arr) >= 2:
+        split_hint = getattr(self, "val_split", None) or raw_item["input_img_paths"][0]
+        sr_min_radius = get_sr_min_radius(split_hint)
+        score, frf, htf, rpe, sr, ate = (
+            float("nan"),
+            float("nan"),
+            float("nan"),
+            float("nan"),
+            float("nan"),
+            float("nan"),
+        )
+        if len(gt_coords_arr) >= 2 and len(pred_coords_arr) >= 1:
             try:
-                pred_traj_evo = coords_to_evo_traj(pred_coords_arr)
-                gt_traj_evo = coords_to_evo_traj(gt_coords_arr)
-                ate, rpe_trans, rpe_rot = eval_ate_rpe(gt_traj_evo, pred_traj_evo)
+                t1 = evaluate_episode_track1(
+                    predicted_xy=[(float(p[0]), float(p[1])) for p in pred_coords_arr],
+                    predicted_yaw=[float(p[2]) for p in pred_coords_arr],
+                    reference_xy=[(float(p[0]), float(p[1])) for p in gt_coords_arr],
+                    reference_yaw=[float(p[2]) for p in gt_coords_arr],
+                    average_step_length=float(traj_mean_step) if not np.isnan(traj_mean_step) else 0.0,
+                    min_radius=sr_min_radius,
+                )
+                score = t1["score"]
+                frf = t1["frf"]
+                htf = t1["htf"]
+                rpe = t1["rpe"]
+                sr = t1["sr"]
+                ate = t1["ate"]
             except Exception as e:
                 if self.is_world_process_zero():
-                    print(f"Warning: ATE/RPE calculation failed for {traj_dirname} with error: {e}")
+                    print(f"Warning: Track 1 metric calculation failed for {traj_dirname} with error: {e}")
 
         if self.is_world_process_zero():
-            print(f"--- Trajectory {traj_dirname} finished. Dist: {distance_to_goal:.3f}, ATE: {ate:.3f}, RPE_trans: {rpe_trans:.3f}, RPE_rot: {rpe_rot:.3f} ---")
+            print(
+                f"--- Trajectory {traj_dirname} finished. "
+                f"Score: {score:.2f}, FRF: {frf:.4f}, HTF: {htf:.4f}, "
+                f"RPE: {rpe:.4f}, SR: {sr:.2f}, ATE: {ate:.4f} ---"
+            )
 
         final_eval_record = {
             "trajectory_id": traj_dirname,
-            "final_position": final_position.tolist(),
-            "goal_position": gt_goal_pos.tolist() if gt_goal_pos is not None else None,
-            "distance_to_goal": distance_to_goal,
-            "traj_mean_step": traj_mean_step,
-            "traj_step_sum": float(np.sum(step_dists)) if len(step_dists) > 0 else 0.0,
-            "traj_step_count": int(len(step_dists)),
-            "success_per_traj": success_per_traj,
+            "score": score,
+            "frf": frf,
+            "htf": htf,
+            "rpe": rpe,
+            "sr": sr,
             "ate": ate,
-            "rpe_trans": rpe_trans,
-            "rpe_rot": rpe_rot,
             "trajectory_actions": all_actions,
+            "predicted_ego_actions": all_ego_actions,
             "trajectory_decoded": all_decoded,
         }
 
@@ -1393,6 +1268,7 @@ class CustomizeSeq2SeqTrainer(Seq2SeqTrainer):
                         isinstance(data, dict)
                         and data.get("trajectory_id") == traj_dirname
                         and isinstance(data.get("trajectory_actions"), list)
+                        and all(k in data for k in ("score", "frf", "htf", "rpe", "sr", "ate"))
                     ):
                         cached = data
                 except Exception:
@@ -1425,18 +1301,6 @@ class CustomizeSeq2SeqTrainer(Seq2SeqTrainer):
 
         model = self._wrap_model(self.model, training=False)
         model.eval()
-
-        manager = MemoryBankManager(
-            model=model,
-            trainer=self,
-            use_memory_bank_inference=self.args.use_memory_bank_inference,
-        )
-        if manager.is_enabled and hasattr(model, 'enable_memory_bank'):
-            try:
-                model.enable_memory_bank()
-            except Exception as e:
-                if self.is_world_process_zero():
-                    print(f"  Warning: Failed to enable memory bank: {e}")
 
         output_dir = os.path.join(self.args.output_dir, f"{metric_key_prefix}_task_level_results")
         os.makedirs(output_dir, exist_ok=True)
@@ -1474,7 +1338,6 @@ class CustomizeSeq2SeqTrainer(Seq2SeqTrainer):
                 model,
                 action_generation_kwargs,
                 viz_generation_kwargs,
-                manager,
             )
             shard_logs.append(result["summary_log"])
             if self.is_world_process_zero() and (pos_idx + 1) % 20 == 0:
@@ -1498,20 +1361,11 @@ class CustomizeSeq2SeqTrainer(Seq2SeqTrainer):
                             merged_by_id[tid] = rec
         all_trajectories_log = [merged_by_id[tid] for tid in traj_dirnames if tid in merged_by_id]
 
-        distances = [rec["distance_to_goal"] for rec in all_trajectories_log if rec.get("distance_to_goal") is not None]
-        ates = [rec.get("ate", float('nan')) for rec in all_trajectories_log]
-        rpe_trans = [rec.get("rpe_trans", float('nan')) for rec in all_trajectories_log]
-        rpe_rots = [rec.get("rpe_rot", float('nan')) for rec in all_trajectories_log]
-        sr_per_traj_list = [rec.get("success_per_traj", float('nan')) for rec in all_trajectories_log]
-
-        total_step_sum = sum(rec.get("traj_step_sum", 0.0) for rec in all_trajectories_log)
-        total_step_count = sum(rec.get("traj_step_count", 0) for rec in all_trajectories_log)
-        global_mean_step = (total_step_sum / total_step_count) if total_step_count > 0 else float('nan')
-        sr_global = (
-            float(np.mean([float(d < global_mean_step) for d in distances]))
-            if (distances and not np.isnan(global_mean_step))
-            else float('nan')
-        )
+        def _mean_key(key: str) -> float:
+            vals = [rec.get(key, float("nan")) for rec in all_trajectories_log]
+            if not vals or np.all(np.isnan(vals)):
+                return float("nan")
+            return float(np.nanmean(vals))
 
         if self.is_world_process_zero():
             log_file_path = os.path.join(output_dir, "predictions_log_by_name.json")
@@ -1520,13 +1374,12 @@ class CustomizeSeq2SeqTrainer(Seq2SeqTrainer):
             print(f"\nFull merged trajectory log ({len(all_trajectories_log)} trajs) saved to: {log_file_path}")
 
         metrics = {
-            f"{metric_key_prefix}_mean_distance": float(np.nanmean(distances)) if distances else float('nan'),
-            f"{metric_key_prefix}_mean_ate": float(np.nanmean(ates)) if ates else float('nan'),
-            f"{metric_key_prefix}_mean_rpe": float(np.nanmean(rpe_trans)) if rpe_trans else float('nan'),
-            f"{metric_key_prefix}_mean_rpe_rot": float(np.nanmean(rpe_rots)) if rpe_rots else float('nan'),
-            f"{metric_key_prefix}_sr_global": sr_global,
-            f"{metric_key_prefix}_sr_per_traj": float(np.nanmean(sr_per_traj_list)) if sr_per_traj_list else float('nan'),
-            f"{metric_key_prefix}_global_mean_step": global_mean_step,
+            f"{metric_key_prefix}_score": _mean_key("score"),
+            f"{metric_key_prefix}_frf": _mean_key("frf"),
+            f"{metric_key_prefix}_htf": _mean_key("htf"),
+            f"{metric_key_prefix}_rpe": _mean_key("rpe"),
+            f"{metric_key_prefix}_sr": _mean_key("sr"),
+            f"{metric_key_prefix}_ate": _mean_key("ate"),
             f"{metric_key_prefix}_samples_processed": len(all_trajectories_log),
         }
         self.log(metrics)

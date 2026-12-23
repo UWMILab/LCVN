@@ -128,8 +128,6 @@ def setup_callbacks(callbacks_cfg: DictConfig) -> List[Callback]:
             obj = hydra.utils.instantiate(cb)
             if obj is not None:
                 instantiated.append(obj)
-        except Exception:
-            # If a callback fails to instantiate, ignore to avoid interrupting training
-        
-            continue
+        except Exception as e:
+            raise RuntimeError(f"Failed to instantiate callback {cb}: {e}") from e
     return instantiated

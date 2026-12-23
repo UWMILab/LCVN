@@ -1967,6 +1967,7 @@ class ChameleonForConditionalGeneration(ChameleonPreTrainedModel):
         output_hidden_states: Optional[bool] = None,
         return_dict: Optional[bool] = None,
         cache_position: Optional[torch.LongTensor] = None,
+        supervised_logits_only: bool = False,
     ) -> Union[Tuple, CausalLMOutputWithPast]:
         r"""
         Args:
@@ -2019,6 +2020,22 @@ class ChameleonForConditionalGeneration(ChameleonPreTrainedModel):
         )
 
         hidden_states = outputs[0]
+        if supervised_logits_only and labels is not None:
+            shift_labels = labels[..., 1:]
+            valid_mask = shift_labels != -100
+            if valid_mask.any():
+                sup_hidden = hidden_states[..., :-1, :][valid_mask]
+                logits = self.lm_head(sup_hidden).float()
+            else:
+                logits = hidden_states.new_empty((0, self.config.vocab_size), dtype=torch.float32)
+            return CausalLMOutputWithPast(
+                loss=None,
+                logits=logits,
+                past_key_values=None,
+                hidden_states=None,
+                attentions=None,
+            )
+
         logits = self.lm_head(hidden_states)
         logits = logits.float()
 

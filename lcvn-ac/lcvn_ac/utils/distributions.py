@@ -4,7 +4,6 @@ from typing import Union
 import torch
 from torch.distributions import Independent, Normal, OneHotCategoricalStraightThrough  # type: ignore
 import torch.nn as nn
-import torch.nn.functional as F
 
 DiscState = namedtuple("DiscState", ["logit"])
 ContState = namedtuple("ContState", ["mean", "std"])
@@ -19,6 +18,11 @@ class Distribution:
         if self.dist == "discrete":
             self.category_size = kwargs.get("category_size")
             self.class_size = kwargs.get("class_size")
+        elif self.dist == "continuous":
+            self.plan_features = int(kwargs.get("plan_features", 32))
+            self.min_std = float(kwargs.get("min_std", 0.05))
+            self.max_std = float(kwargs.get("max_std", 1.0))
+            self.mean_scale = float(kwargs.get("mean_scale", 5.0))
 
     def get_dist(self, state):
         if self.dist == "discrete":
@@ -53,8 +57,11 @@ class Distribution:
             prior_logit = x
             state = DiscState(prior_logit)  # type: State
         elif self.dist == "continuous":
-            mean, var = torch.chunk(x, 2, dim=-1)
-            min_std = 0.0001
-            std = F.softplus(var) + min_std
+            mean_raw, std_raw = torch.chunk(x, 2, dim=-1)
+            if self.mean_scale > 0.0:
+                mean = self.mean_scale * torch.tanh(mean_raw / self.mean_scale)
+            else:
+                mean = mean_raw
+            std = self.min_std + (self.max_std - self.min_std) * torch.sigmoid(std_raw)
             state = ContState(mean, std)
         return state

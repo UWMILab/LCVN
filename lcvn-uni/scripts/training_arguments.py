@@ -41,8 +41,4 @@ class WrappedSeq2SeqTrainingArguments(Seq2SeqTrainingArguments):
         default=None, metadata={
             "help": "Stopping criteria for generation. "}
     )
-    use_memory_bank_inference: bool = field(
-        default=False,
-        metadata={"help": "Enable memory bank during inference."}
-    )
     

@@ -74,7 +74,20 @@ def transpose_collate_ag(batch):
     collated_batch = default_collate(batch)
     transposed_batch = {}
 
-    fields = ["reset", "feature", "zero_feature", "clip_s", "clip_g", "vae_latent", "discrete_action", "rel_actions"]
+    fields = [
+        "reset",
+        "feature",
+        "zero_feature",
+        "clip_s",
+        "clip_g",
+        "vae_latent",
+        "discrete_action",
+        "rel_actions",
+        "valid_mask",
+        "is_terminal",
+        "ep_step",
+        "geom_feats",
+    ]
     nested_fields = {
         "state_info": ["robot_obs"],
         "actions": ["rel_actions"],

@@ -47,25 +47,14 @@ def load_model(args, training_cfg):
 
         attn_impl = getattr(args, "attn_implementation", None) or "flash_attention_2"
 
-        if args.use_memory_bank_inference and args.do_task_level_eval and not args.do_train:
-            from lcvnuni.memory_bank import MemoryBankAnoleForConditionalGeneration
-            print("Loading MemoryBankAnoleForConditionalGeneration for prediction task")
-            model = MemoryBankAnoleForConditionalGeneration.from_pretrained(
-                base_model_path,
-                torch_dtype=torch.bfloat16,
-                low_cpu_mem_usage=True,
-                attn_implementation=attn_impl,
-                codebook_sim="mse",
-            )
-        else:
-            from lcvnuni.wrapped_visualizer import AnoleforConditionalGeneration
-            model = AnoleforConditionalGeneration.from_pretrained(
-                base_model_path,
-                torch_dtype=torch.bfloat16,
-                low_cpu_mem_usage=True,
-                attn_implementation=attn_impl,
-                codebook_sim="mse",
-            )
+        from lcvnuni.wrapped_visualizer import AnoleforConditionalGeneration
+        model = AnoleforConditionalGeneration.from_pretrained(
+            base_model_path,
+            torch_dtype=torch.bfloat16,
+            low_cpu_mem_usage=True,
+            attn_implementation=attn_impl,
+            codebook_sim="mse",
+        )
 
         is_inference_only = (
             (args.do_single_step_eval or args.do_task_level_eval or args.do_rollout_eval)

@@ -7,7 +7,7 @@ from torchvision.transforms.functional import pil_to_tensor
 InputDataClass = NewType("InputDataClass", Any)
 
 
-def customize_data_collator(features: List[InputDataClass]) -> Dict[str, Any]:
+def customize_data_collator(features: List[InputDataClass], pad_token_id: int = 0) -> Dict[str, Any]:
     import torch
 
     if not features or len(features) == 0:
@@ -52,7 +52,8 @@ def customize_data_collator(features: List[InputDataClass]) -> Dict[str, Any]:
         elif k not in ("label", "label_ids", "labels") and v is not None:
             if isinstance(v, torch.Tensor):
                 tensors = [f[k].squeeze(0) if f[k].dim() > 1 and f[k].shape[0] == 1 else f[k] for f in features]
-                batch[k] = pad_sequence(tensors, batch_first=True, padding_value=0)
+                pad_val = pad_token_id if k == "input_ids" else 0
+                batch[k] = pad_sequence(tensors, batch_first=True, padding_value=pad_val)
             elif isinstance(v, np.ndarray):
                 batch[k] = torch.tensor(np.stack([f[k] for f in features]))
             elif hasattr(v, "im"):

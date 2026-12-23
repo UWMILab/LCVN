@@ -1,117 +1,87 @@
 # datasets/video/social.py
 """
-Social Navigation dataset for DFoT
-Supports sliding-window sampling with delta condition encoding
-
-Notes:
-- Removed normalization in load_data()
-- Kept data_mean and data_std in config (for model usage)
-- All other functionality remains unchanged
+Social Navigation dataset for DFoT.
+Supports full-trajectory sampling with single-padded Track 1 ego/world delta condition encoding.
 """
 
-from typing import Dict, Any, Optional
-import torch
-import numpy as np
-import cv2
-from PIL import Image
 from pathlib import Path
+from typing import Any, Dict, List, Optional
+import cv2
+import numpy as np
+import torch
 from omegaconf import DictConfig
+
 from .base_video import BaseAdvancedVideoDataset
 
 
 class SocialAdvancedVideoDataset(BaseAdvancedVideoDataset):
     """
-    Social navigation dataset with sliding window sampling
-    
+    Social navigation dataset with delta condition encoding.
+
     Key features:
-    - Sliding window: each trajectory produces multiple 5-frame samples
-    - Condition padding: add zero-padding at the first frame
-    - Delta conditions: [dx, dy, dyaw, dt] computed from raw trajectory
+    - Samples full windows [start_frame:end_frame] (W frames -> W-1 transitions)
+    - Single zero-padding [0, 0, 0, 0] prepended at frame 0 in load_cond()
+    - Track 1 SE(2) ego-frame (default) or world-frame [dx, dy, dyaw, dt] computed in float64
     """
-    
+
     _ALL_SPLITS = ["training", "validation", "test"]
-    
+    _SPLIT_ANCHORS = (
+        "train",
+        "val_seen",
+        "val_unseen",
+        "training",
+        "validation",
+        "validation_seen",
+        "validation_unseen",
+        "test",
+    )
+
     def __init__(
         self,
         cfg: DictConfig,
         split: str = "training",
         current_epoch: Optional[int] = None,
     ):
-        # Set instance variables
         self.latent_suffix = cfg.latent.suffix
         self.window_size = cfg.n_frames
+        self.action_frame = str(getattr(cfg, "action_frame", "ego"))
+        if self.action_frame not in ("ego", "world"):
+            raise ValueError(
+                f"Unsupported action_frame={self.action_frame!r}; expected 'ego' or 'world'."
+            )
+
         self.data_mean = None
         self.data_std = None
-        
         if cfg.data_mean is not None:
             # Add batch dimension: [4, 1, 1] -> [1, 4, 1, 1]
             data_mean_tensor = torch.tensor(cfg.data_mean)
             data_std_tensor = torch.tensor(cfg.data_std)
             self.data_mean = data_mean_tensor.unsqueeze(0)
             self.data_std = data_std_tensor.unsqueeze(0)
-        
-        # Initialize window_indices as empty list
-        self.window_indices = []
-        
-        # Call parent class initialization
+
         super().__init__(cfg, split, current_epoch)
 
-        # Build sliding window index
-        self._build_sliding_window_index()
+    def on_before_prepare_clips(self) -> None:
+        if getattr(self, "external_cond_dim", 0) > 0:
+            min_len = getattr(self, "filter_min_len", self.n_frames)
+            self.metadata = self.subsample(
+                self.metadata,
+                lambda vm: (
+                    True
+                    if isinstance(vm, (str, Path))
+                    else (
+                        vm.get("conditions", None) is not None
+                        and len(vm["conditions"]) >= min_len
+                        and int(vm["num_frames"]) >= min_len
+                    )
+                ),
+                f"trajectories with missing or short conditions (< {min_len})",
+            )
 
-    '''
-    def _build_sliding_window_index(self):
-        """Build sliding-window indices for all trajectories"""
-        self.window_indices = []
-        
-        for traj_idx in range(len(self.metadata)):
-            num_frames = self.metadata[traj_idx]["num_frames"]
-            num_windows = num_frames - self.window_size + 1
-            
-            if num_windows > 0:
-                for start_frame in range(num_windows):
-                    self.window_indices.append({
-                        "traj_idx": traj_idx,
-                        "start_frame": start_frame,
-                        "end_frame": start_frame + self.window_size
-                    })
-        
-        print(f"[{self.split}] Total trajectories: {len(self.metadata)}")
-        print(f"[{self.split}] Sliding window samples: {len(self.window_indices)}")
-    '''
-
-    def _build_sliding_window_index(self):
-        """Build sliding-window indices for all trajectories"""
-        self.window_indices = []
-
-        for traj_idx in range(len(self.metadata)):
-            item = self.metadata[traj_idx]
-
-            # Check if it is a plain string (path from brute-force scan)
-            if isinstance(item, (str, Path)):
-                # Data is known to be [12, 4, 32, 32], fixed 12 frames
-                num_frames = 12
-            else:
-                # Original logic: if dict, read from metadata
-                num_frames = item["num_frames"]
-
-            num_windows = num_frames - self.window_size + 1
-
-            if num_windows > 0:
-                for start_frame in range(num_windows):
-                    self.window_indices.append({
-                        "traj_idx": traj_idx,
-                        "start_frame": start_frame,
-                        "end_frame": start_frame + self.window_size
-                    })
-
-        print(f"[{self.split}] Total trajectories: {len(self.metadata)}")
-        print(f"[{self.split}] Sliding window samples: {len(self.window_indices)}")
-
-    def __len__(self):
+    def __len__(self) -> int:
         return super().__len__()
-    
-    def __getitem__(self, idx: int) -> Dict[str, torch.Tensor]:
+
+    def __getitem__(self, idx: int) -> Dict[str, Any]:
         result = super().__getitem__(idx)
         video_idx, _ = self.get_clip_location(idx)
         video_metadata = self.metadata[video_idx]
@@ -120,16 +90,16 @@ class SocialAdvancedVideoDataset(BaseAdvancedVideoDataset):
         else:
             result["instruction"] = ""
         return result
-    
+
     def _get_video_metadata(self, traj_idx: int) -> Dict[str, Any]:
-        """Get metadata for a specific trajectory"""
+        """Get metadata for a specific trajectory."""
         return self.metadata[traj_idx]
-    
-    def download_dataset(self):
-        """Data already exists; no download needed"""
+
+    def download_dataset(self) -> None:
+        """Data already exists; no download needed."""
         pass
-    
-    def load_metadata(self):
+
+    def load_metadata(self) -> List[Dict[str, Any]]:
         """
         Load metadata and normalize keys to match BaseVideoDataset expectations.
         Supports both base format with 'video_paths'/'video_pts' and
@@ -138,21 +108,19 @@ class SocialAdvancedVideoDataset(BaseAdvancedVideoDataset):
         metadata_path = self.metadata_dir / f"{self.physical_split}.pt"
         metadata_dict = torch.load(metadata_path, weights_only=False)
         if "video_paths" in metadata_dict:
-            # Base format: delegate to BaseVideoDataset behavior
             return [
                 {key: metadata_dict[key][i] for key in metadata_dict.keys()}
                 for i in range(len(metadata_dict["video_paths"]))
             ]
         elif "video_path" in metadata_dict:
-            # Social format: normalize to expected keys
             num_samples = len(metadata_dict["video_path"])
             out = []
             for i in range(num_samples):
-                item = {
-                    "video_paths": Path(metadata_dict["video_path"][i]),
+                raw_vp = str(metadata_dict["video_path"][i]).replace("\\", "/")
+                item: Dict[str, Any] = {
+                    "video_paths": Path(raw_vp),
                     "num_frames": int(metadata_dict["num_frames"][i]),
                 }
-                # Optional fields
                 if "conditions" in metadata_dict:
                     item["conditions"] = metadata_dict["conditions"][i]
                 if "scene" in metadata_dict:
@@ -163,28 +131,19 @@ class SocialAdvancedVideoDataset(BaseAdvancedVideoDataset):
                     item["instruction"] = metadata_dict["instruction"][i]
                 out.append(item)
             return out
-        else:
-            # Fallback: empty
-            return []
-
-    '''
-    def video_length(self, video_metadata: Dict[str, Any]) -> int:
-        return video_metadata["num_frames"]
-    '''
+        return []
 
     def video_length(self, video_metadata: Dict[str, Any]) -> int:
         if isinstance(video_metadata, (str, Path)):
-            return 12  # Fixed: return 12 frames
-        return video_metadata["num_frames"]
+            return 12
+        length = int(video_metadata["num_frames"])
+        if getattr(self, "external_cond_dim", 0) > 0:
+            conds = video_metadata.get("conditions", None)
+            if conds is None:
+                return 0
+            length = min(length, len(conds))
+        return length
 
-    '''
-    def video_metadata_to_latent_path(self, video_metadata: Dict[str, Any]) -> Path:
-        scene = video_metadata.get("scene", None)
-        traj_id = video_metadata.get("trajectory_id", None)
-        if scene is None or traj_id is None:
-            raise ValueError("Missing 'scene' or 'trajectory_id' in metadata for latent path resolution")
-        return (self.save_dir / "latents" / self.physical_split / f"{scene}_{traj_id}_{self.latent_suffix}.pt")
-    '''
     def video_metadata_to_latent_path(self, video_metadata: Dict[str, Any]) -> Path:
         if isinstance(video_metadata, (str, Path)):
             return Path(video_metadata)
@@ -192,52 +151,92 @@ class SocialAdvancedVideoDataset(BaseAdvancedVideoDataset):
         scene = video_metadata.get("scene", None)
         traj_id = video_metadata.get("trajectory_id", None)
         if scene is None or traj_id is None:
-            raise ValueError("Missing 'scene' or 'trajectory_id' in metadata for latent path resolution")
-        return (self.save_dir / "latents" / self.physical_split / f"{scene}_{traj_id}_{self.latent_suffix}.pt")
+            raise ValueError(
+                "Missing 'scene' or 'trajectory_id' in metadata for latent path resolution"
+            )
+        return (
+            self.save_dir
+            / "latents"
+            / self.physical_split
+            / f"{scene}_{traj_id}_{self.latent_suffix}.pt"
+        )
 
-    #def load_video(
-    #    self,
-    #    video_metadata: Dict[str, Any],
-    #    start_frame: int,
-    #    end_frame: Optional[int] = None,
-    #) -> torch.Tensor:
-    #    """
-    #    Override base load_video to read frames by index without pts metadata.
-    #    Returns (T, C, H, W) in [0, 1].
-    #    """
-    #    if end_frame is None:
-    #        end_frame = self.video_length(video_metadata)
-    #    """video_path = video_metadata.get("video_paths", video_metadata.get("video_path"))
-    #    cap = cv2.VideoCapture(str(video_path))"""
-    #    if isinstance(video_metadata, (str, Path)):
-    #        video_path = video_metadata
-    #    else:
-    #        video_path = video_metadata.get("video_paths", video_metadata.get("video_path"))
-        #    cap = cv2.VideoCapture(str(video_path))
-        #
-        #total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-        #if end_frame > total_frames:
-        #    end_frame = total_frames
-        #frames = []
-        #for i in range(start_frame, end_frame):
-        #    cap.set(cv2.CAP_PROP_POS_FRAMES, i)
-        #    ok, frame = cap.read()
-        #    if not ok:
-        #        break
-        #    frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-        #    arr = frame.astype(np.float32) / 255.0
-        #    arr = np.transpose(arr, (2, 0, 1))
-        #    frames.append(torch.from_numpy(arr))
-        #cap.release()
-        #if len(frames) == 0:
-        #    return torch.empty(0, 3, self.cfg.resolution, self.cfg.resolution)
-        #return torch.stack(frames, dim=0)
+    def _resolve_video_path(self, raw_path: Any) -> Path:
+        """
+        Resolve portable POSIX relative paths or re-anchor stale absolute paths
+        written on another machine/directory.
+        """
+        raw_str = str(raw_path).replace("\\", "/")
+        p = Path(raw_str)
+        if p.exists():
+            return p
+
+        wm_root = Path(__file__).resolve().parents[2]
+        lan_root = wm_root.parent
+        candidate_roots: List[Path] = []
+        for root in (
+            self.save_dir,
+            self.metadata_dir,
+            self.save_dir.parent,
+            self.save_dir.parent.parent,
+            self.save_dir.parent.parent.parent,
+            wm_root,
+            lan_root,
+        ):
+            if root not in candidate_roots:
+                candidate_roots.append(root)
+
+        if not p.is_absolute():
+            for root in candidate_roots:
+                cand = (root / p).resolve()
+                if cand.exists():
+                    return cand
+        else:
+            parts = p.parts
+            if "data" in parts:
+                data_idx = parts.index("data")
+                tail_from_data = Path(*parts[data_idx:])
+                for root in (
+                    self.save_dir.parent.parent,
+                    self.save_dir.parent.parent.parent,
+                    wm_root,
+                    lan_root,
+                ):
+                    cand = (root / tail_from_data).resolve()
+                    if cand.exists():
+                        return cand
+
+            anchors = tuple(dict.fromkeys((*self._SPLIT_ANCHORS, self.physical_split)))
+            for anchor in anchors:
+                if anchor in parts:
+                    idx = parts.index(anchor)
+                    tail_from_split = Path(*parts[idx:])
+                    for base in (
+                        self.save_dir,
+                        self.save_dir.parent,
+                        wm_root / "data" / "lcvn",
+                        lan_root / "data" / "lcvn",
+                    ):
+                        cand = (base / tail_from_split).resolve()
+                        if cand.exists():
+                            return cand
+
+            for base in (
+                self.save_dir / self.physical_split,
+                wm_root / "data" / "lcvn" / p.parent.name,
+                lan_root / "data" / "lcvn" / p.parent.name,
+            ):
+                cand = (base / p.name).resolve()
+                if cand.exists():
+                    return cand
+
+        return p
 
     def load_video(
-            self,
-            video_metadata: Dict[str, Any],
-            start_frame: int,
-            end_frame: Optional[int] = None,
+        self,
+        video_metadata: Dict[str, Any],
+        start_frame: int,
+        end_frame: Optional[int] = None,
     ) -> torch.Tensor:
         """
         Load frames for a trajectory (either a directory of numbered image frames
@@ -248,17 +247,17 @@ class SocialAdvancedVideoDataset(BaseAdvancedVideoDataset):
             end_frame = self.video_length(video_metadata)
 
         if isinstance(video_metadata, (str, Path)):
-            video_path = Path(video_metadata)
+            raw_path = video_metadata
         else:
             raw_path = video_metadata.get("video_paths", video_metadata.get("video_path"))
             if raw_path is None:
                 raise ValueError(
                     f"Missing 'video_paths' / 'video_path' in video_metadata: {list(video_metadata.keys())}"
                 )
-            video_path = Path(raw_path)
 
+        video_path = self._resolve_video_path(raw_path)
         if not video_path.exists():
-            raise FileNotFoundError(f"Video path does not exist: {video_path}")
+            raise FileNotFoundError(f"Video path does not exist: {video_path} (raw={raw_path})")
 
         target_length = end_frame - start_frame
         frames = []
@@ -305,7 +304,6 @@ class SocialAdvancedVideoDataset(BaseAdvancedVideoDataset):
             )
 
         if current_length < target_length:
-            # If frames missing at the tail, repeat last frame to pad
             missing_count = target_length - current_length
             last_frame = frames[-1]
             for _ in range(missing_count):
@@ -316,95 +314,68 @@ class SocialAdvancedVideoDataset(BaseAdvancedVideoDataset):
     def load_data(
         self, video_metadata: Dict[str, Any], start_frame: int, end_frame: int
     ) -> torch.Tensor:
-        # Use base implementation which maps from video_paths to latents path
         return super().load_latent(video_metadata, start_frame, end_frame)
 
-    '''
     def load_cond(
         self, video_metadata: Dict[str, Any], start_frame: int, end_frame: int
     ) -> torch.Tensor:
-        """Load and process conditions with zero-padding"""
-        original_conditions = video_metadata["conditions"]
-        
-        if end_frame - 1 > len(original_conditions):
-            raise IndexError(
-                f"Condition index out of bounds: end_frame-1={end_frame-1}, "
-                f"len(conditions)={len(original_conditions)}"
-            )
-        
-        selected_conditions = original_conditions[start_frame:end_frame-1]
-        delta_cond = self._compute_delta_conditions(selected_conditions)
-        
-        # Add zero-padding at front
-        zero_padding = torch.zeros(1, 4, dtype=delta_cond.dtype)
-        delta_cond = torch.cat([zero_padding, delta_cond], dim=0)
-        
-        return delta_cond
-    '''
-
-    def load_cond(
-            self, video_metadata: Dict[str, Any], start_frame: int, end_frame: int
-    ) -> torch.Tensor:
-        """Load and process conditions with zero-padding"""
-
+        """Load and process W-frame conditions with single front zero-padding."""
         if isinstance(video_metadata, (str, Path)):
-            # Return shape: [timesteps, 4 dims (dx, dy, dyaw, dt)]
             steps = end_frame - start_frame
-            return torch.zeros(steps, 4)
+            return torch.zeros(steps, 4, dtype=torch.float32)
 
         original_conditions = video_metadata["conditions"]
-
-        if end_frame - 1 > len(original_conditions):
+        if start_frame < 0 or end_frame > len(original_conditions) or end_frame <= start_frame:
             raise IndexError(
-                f"Condition index out of bounds: end_frame-1={end_frame - 1}, "
+                f"Condition index out of bounds: [{start_frame}:{end_frame}], "
                 f"len(conditions)={len(original_conditions)}"
             )
 
-        selected_conditions = original_conditions[start_frame:end_frame - 1]
+        selected_conditions = original_conditions[start_frame:end_frame]
         delta_cond = self._compute_delta_conditions(selected_conditions)
-
-        # Add zero-padding at front
         zero_padding = torch.zeros(1, 4, dtype=delta_cond.dtype)
-        delta_cond = torch.cat([zero_padding, delta_cond], dim=0)
-
-        return delta_cond
-
+        return torch.cat([zero_padding, delta_cond], dim=0)
 
     def _compute_delta_conditions(self, conditions: torch.Tensor) -> torch.Tensor:
-        """Compute delta conditions: [dx, dy, dyaw, dt]"""
-        positions = conditions[:, :3]
-        quaternions = conditions[:, 3:]
-        
-        # Position deltas
-        if len(positions) > 1:
-            dx = positions[1:, 0] - positions[:-1, 0]
-            dy = positions[1:, 1] - positions[:-1, 1]
-            dx = torch.cat([torch.zeros(1, dtype=dx.dtype), dx])
-            dy = torch.cat([torch.zeros(1, dtype=dy.dtype), dy])
-        else:
-            dx = torch.zeros(1, dtype=positions.dtype)
-            dy = torch.zeros(1, dtype=positions.dtype)
-        
-        # Yaw deltas
+        """
+        Compute W-1 transition delta conditions [dx, dy, dyaw, dt] in float64
+        with no internal zero-padding.
+        """
+        conditions_f64 = torch.as_tensor(conditions, dtype=torch.float64)
+        if conditions_f64.shape[0] <= 1:
+            return torch.empty((0, 4), dtype=torch.float32)
+
+        positions = conditions_f64[:, :3]
+        quaternions = conditions_f64[:, 3:7]
+
+        dx_world = positions[1:, 0] - positions[:-1, 0]
+        dy_world = positions[1:, 1] - positions[:-1, 1]
         yaw = self._quaternion_to_yaw(quaternions)
-        if len(yaw) > 1:
-            dyaw = yaw[1:] - yaw[:-1]
-            dyaw = torch.atan2(torch.sin(dyaw), torch.cos(dyaw))
-            dyaw = torch.cat([torch.zeros(1, dtype=dyaw.dtype), dyaw])
+
+        if self.action_frame == "ego":
+            yaw_prev = yaw[:-1]
+            cos_yaw = torch.cos(yaw_prev)
+            sin_yaw = torch.sin(yaw_prev)
+            dx = cos_yaw * dx_world + sin_yaw * dy_world
+            dy = -sin_yaw * dx_world + cos_yaw * dy_world
         else:
-            dyaw = torch.zeros(1, dtype=yaw.dtype)
-        
-        # Fixed dt
+            dx = dx_world
+            dy = dy_world
+
+        dyaw_raw = yaw[1:] - yaw[:-1]
+        dyaw = torch.atan2(torch.sin(dyaw_raw), torch.cos(dyaw_raw))
         dt = torch.full_like(dx, 0.1)
-        
-        return torch.stack([dx, dy, dyaw, dt], dim=-1)
-    
+
+        return torch.stack([dx, dy, dyaw, dt], dim=-1).to(dtype=torch.float32)
+
     def _quaternion_to_yaw(self, quaternions: torch.Tensor) -> torch.Tensor:
-        """Convert quaternions to yaw angle"""
+        """Convert quaternions (qw, qx, qy, qz) to yaw angle."""
         qw, qx, qy, qz = (
-            quaternions[:, 0], quaternions[:, 1], 
-            quaternions[:, 2], quaternions[:, 3]
+            quaternions[:, 0],
+            quaternions[:, 1],
+            quaternions[:, 2],
+            quaternions[:, 3],
         )
-        siny_cosp = 2 * (qw * qz + qx * qy)
-        cosy_cosp = 1 - 2 * (qy * qy + qz * qz)
+        siny_cosp = 2.0 * (qw * qz + qx * qy)
+        cosy_cosp = 1.0 - 2.0 * (qy * qy + qz * qz)
         return torch.atan2(siny_cosp, cosy_cosp)

@@ -5,21 +5,30 @@ _name: ldit_video_social
 
 external_cond_dim: 4
 external_cond_processing: null
+action_frame: ${dataset.action_frame}
 
 mlp_encoder:
-  linear_hidden_dim: 1144
-  angular_hidden_dim: 1144
-  dt_hidden_dim: 8
+  dx_dim: 352
+  dy_dim: 352
+  dyaw_dim: 352
+  dt_dim: 96
+  freq_dim: 256
+  freq_scale: 100.0
+  max_period: 200.0
   output_dim: 1152
 
 # VAE checkpoint (used for both training and test)
 vae:
   pretrained_path: "../outputs/vae.ckpt"
 
-# Language conditioning via LDiT cross-attention (disabled by default for backward compatibility)
-use_language: false
-language_layers: [7, 14, 21]  # which DiT layers become LDiT blocks with cross-attention (for 28-layer DiT-XL)
-clip_model: "openai/clip-vit-base-patch32"
+# Language conditioning via LDiT cross-attention (enabled by default with 7 mid-late layers)
+use_language: true
+language_layers: [7, 10, 13, 16, 19, 22, 25]  # 7 mid-late LDiT blocks with cross-attention
+clip_model: "openai/clip-vit-large-patch14"
+language_dropout: 0.0
+ca_gate_init: null  # auto: 1.0 for from-scratch, 0.0 for warm-start
+backbone_lr_scale: 1.0
+init_weights_from: null
 
 # Inference: use full context window
 tasks:

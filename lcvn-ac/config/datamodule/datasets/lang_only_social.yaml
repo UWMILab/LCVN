@@ -1,3 +1,2 @@
 defaults:
-  - vision_dataset: vision_social
   - lang_dataset: lang_social

@@ -38,15 +38,12 @@ def wrap_angle_rad(angle: float) -> float:
     return float(math.atan2(math.sin(angle), math.cos(angle)))
 
 
-# ===================================================================
-# 2. Action Calculation Utilities
-# ===================================================================
 def get_dataset_ranges_by_path(image_path):
+    path_parts = image_path.replace("\\", "/").split('/')
     for name, ranges in DATASET_RANGES.items():
-        if name != "lcvn" and f"/{name}/" in image_path.replace("\\", "/"):
+        if name != "lcvn" and name in path_parts[:-1]:
             return ranges
 
-    path_parts = image_path.replace("\\", "/").split('/')
     if len(path_parts) >= 2:
         traj_id = path_parts[-2]
 
@@ -63,12 +60,48 @@ def get_dataset_ranges_by_path(image_path):
     return DATASET_RANGES["lcvn"]
 
 
+# ===================================================================
+# 2. Action Calculation & Coordinate Transform Utilities (Track 1 SE(2))
+# ===================================================================
+def world_to_ego_delta(delta_world, yaw: float):
+    """Convert world-frame [dX, dY, dyaw] to Track 1 ego-frame [dx, dy, dyaw].
+
+    Track 1 SE(2) convention:
+      +dx: forward along current heading `yaw`
+      +dy: lateral left (+90 deg CCW)
+      +dyaw: counter-clockwise heading change wrapped to [-pi, pi]
+    """
+    dx_w = float(delta_world[0])
+    dy_w = float(delta_world[1])
+    dyaw = wrap_angle_rad(float(delta_world[2]))
+    cos_y = math.cos(float(yaw))
+    sin_y = math.sin(float(yaw))
+    dx_ego = cos_y * dx_w + sin_y * dy_w
+    dy_ego = -sin_y * dx_w + cos_y * dy_w
+    return [float(dx_ego), float(dy_ego), float(dyaw)]
+
+
+def ego_to_world_delta(delta_ego, yaw: float):
+    """Convert Track 1 ego-frame [dx, dy, dyaw] at heading `yaw` to world-frame [dX, dY, dyaw]."""
+    dx_ego = float(delta_ego[0])
+    dy_ego = float(delta_ego[1])
+    dyaw = wrap_angle_rad(float(delta_ego[2]))
+    cos_y = math.cos(float(yaw))
+    sin_y = math.sin(float(yaw))
+    dx_w = cos_y * dx_ego - sin_y * dy_ego
+    dy_w = sin_y * dx_ego + cos_y * dy_ego
+    return [float(dx_w), float(dy_w), float(dyaw)]
+
+
 def calculate_action_delta(current_pos_yaw, next_pos_yaw):
-    """Calculates the [dx, dy, dyaw] action vector between two poses."""
-    delta_x = next_pos_yaw[0] - current_pos_yaw[0]
-    delta_y = next_pos_yaw[1] - current_pos_yaw[1]
-    delta_yaw = wrap_angle_rad(next_pos_yaw[2] - current_pos_yaw[2])
-    return [float(delta_x), float(delta_y), float(delta_yaw)]
+    """Calculates the Track 1 SE(2) ego-frame [dx, dy, dyaw] action vector between two world poses."""
+    delta_x_world = float(next_pos_yaw[0]) - float(current_pos_yaw[0])
+    delta_y_world = float(next_pos_yaw[1]) - float(current_pos_yaw[1])
+    delta_yaw = wrap_angle_rad(float(next_pos_yaw[2]) - float(current_pos_yaw[2]))
+    return world_to_ego_delta(
+        [delta_x_world, delta_y_world, delta_yaw],
+        float(current_pos_yaw[2]),
+    )
 
 
 # ===================================================================

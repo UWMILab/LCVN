@@ -1,16 +1,9 @@
-try:
-    import flash_attn.flash_attn_interface as _fa
-    for _old, _new in [("_wrapped_flash_attn_forward", "_flash_attn_forward"),
-                       ("_wrapped_flash_attn_backward", "_flash_attn_backward")]:
-        if not hasattr(_fa, _old) and hasattr(_fa, _new):
-            setattr(_fa, _old, getattr(_fa, _new))
-except ImportError:
-    pass
-
 import argparse
+import os
 import pickle
 import sys
 from pathlib import Path
+from typing import Iterable, Optional
 import torch
 from tqdm import tqdm
 import cv2
@@ -90,6 +83,69 @@ def load_vae(ckpt_path: str, device: torch.device, use_fp16: bool) -> ImageVAE:
     vae = vae.eval()
     return vae
 
+def _to_portable_relpath(target: Path, base: Path) -> str:
+    """Convert target path to a POSIX relative path string anchored at base."""
+    return Path(os.path.relpath(target.resolve(), base.resolve())).as_posix()
+
+
+def resolve_portable_path(
+    raw_path, search_roots: Optional[Iterable[Path]] = None
+) -> Path:
+    """
+    Resolve a stored POSIX relative path or re-anchor a stale absolute path
+    using candidate root directories.
+    """
+    raw_str = str(raw_path).replace("\\", "/")
+    p = Path(raw_str)
+    if p.exists():
+        return p
+
+    roots = []
+    if search_roots is not None:
+        for r in search_roots:
+            rp = Path(r)
+            if rp not in roots:
+                roots.append(rp)
+
+    if not p.is_absolute():
+        for root in roots:
+            cand = (root / p).resolve()
+            if cand.exists():
+                return cand
+    else:
+        parts = p.parts
+        if "data" in parts:
+            tail = Path(*parts[parts.index("data") :])
+            for root in roots:
+                cand = (root / tail).resolve()
+                if cand.exists():
+                    return cand
+        for anchor in (
+            "train",
+            "val_seen",
+            "val_unseen",
+            "training",
+            "validation",
+            "validation_seen",
+            "validation_unseen",
+            "test",
+        ):
+            if anchor in parts:
+                tail = Path(*parts[parts.index(anchor) :])
+                for root in roots:
+                    cand = (root / tail).resolve()
+                    if cand.exists():
+                        return cand
+        for k in (3, 2, 1):
+            if len(parts) >= k:
+                tail = Path(*parts[-k:])
+                for root in roots:
+                    cand = (root / tail).resolve()
+                    if cand.exists():
+                        return cand
+    return p
+
+
 def read_frames_jpg(folder: Path) -> torch.Tensor:
     """Read sorted jpg frames from a trajectory folder."""
     jpgs = sorted(folder.glob("*.jpg"), key=lambda p: int(p.stem))
@@ -143,6 +199,12 @@ def main():
     parser.add_argument("--splits", type=str, default="training,validation,test")
     parser.add_argument("--normalize_traj_id", action="store_true", default=False)
     parser.add_argument("--compute_normalization_stats", action="store_true", default=False)
+    parser.add_argument(
+        "--relative_to",
+        type=str,
+        default=None,
+        help="Base directory for storing POSIX relative paths in metadata/*.pt (defaults to metadata_dir.parent).",
+    )
     args = parser.parse_args()
 
     if args.add_conditions_from_traj:
@@ -168,13 +230,23 @@ def main():
                 continue
             conditions = []
             ok = 0
+            search_roots = [
+                metadata_dir,
+                metadata_dir.parent,
+                metadata_dir.parent.parent,
+                metadata_dir.parent.parent.parent,
+                Path(__file__).resolve().parent,
+                Path(__file__).resolve().parent.parent,
+            ]
             for i in tqdm(range(len(video_paths)), desc=f"Conditions[{split}]"):
-                vp = Path(str(video_paths[i]))
+                vp = resolve_portable_path(video_paths[i], search_roots=search_roots)
                 num_frames = int(num_frames_list[i])
-                if traj_paths is not None:
-                    tp = Path(str(traj_paths[i])) if traj_paths[i] else (vp.parent / "traj_data.pkl")
+                if traj_paths is not None and traj_paths[i]:
+                    tp = resolve_portable_path(traj_paths[i], search_roots=search_roots)
                 else:
-                    tp = vp.parent / "traj_data.pkl"
+                    tp = vp / "traj_data.pkl"
+                    if not tp.exists():
+                        tp = vp.parent / "traj_data.pkl"
                 try:
                     with open(tp, "rb") as f:
                         d = pickle.load(f)
@@ -295,6 +367,11 @@ def main():
         recon_roots = [Path(r.strip()) for r in args.recon_root.split(",") if r.strip()]
         metadata_dir = Path(args.metadata_dir)
         metadata_dir.mkdir(parents=True, exist_ok=True)
+        rel_base = (
+            Path(args.relative_to).resolve()
+            if args.relative_to
+            else metadata_dir.parent.resolve()
+        )
         items = []
         for recon_root in recon_roots:
             if not recon_root.exists():
@@ -309,7 +386,8 @@ def main():
                 jpgs = sorted(folder.glob("*.jpg"))
                 if not jpgs:
                     continue
-                video_path = folder  # directory of jpgs
+                video_path = _to_portable_relpath(folder, rel_base)
+                traj_path_rel = _to_portable_relpath(traj_path, rel_base)
                 num_frames = len(jpgs)
                 # Load instruction from traj_data.pkl; fall back to nav_map
                 try:
@@ -325,7 +403,7 @@ def main():
                 items.append(
                     dict(
                         video_path=video_path,
-                        traj_path=traj_path,
+                        traj_path=traj_path_rel,
                         num_frames=num_frames,
                         instruction=instruction,
                         scene=scene,
@@ -437,8 +515,16 @@ def main():
         empty_count = 0
         short_count = 0
         error_count = 0
+        search_roots = [
+            Path(args.metadata_dir),
+            Path(args.metadata_dir).parent,
+            Path(args.social_save_dir),
+            Path(args.social_save_dir).parent,
+            Path(__file__).resolve().parent,
+            Path(__file__).resolve().parent.parent,
+        ]
         for idx in tqdm(indices, desc="Encoding"):
-            vp = Path(video_paths[idx])
+            vp = resolve_portable_path(video_paths[idx], search_roots=search_roots)
             scene = scenes[idx]
             traj = str(tids[idx])
             save_path = Path(args.social_save_dir) / "latents" / args.split / f"{scene}_{traj}_{args.suffix}.pt"

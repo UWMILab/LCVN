@@ -1,11 +1,11 @@
 import logging
 import os
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Dict, List, Optional
 import re
 
 from lcvn_ac.datasets.utils.episode_utils import load_dataset_statistics
-from lcvn_ac.datasets.utils.shared_memory_utils import load_shm_lookup, save_shm_lookup, SharedMemoryLoader
 import hydra
 import numpy as np
 from omegaconf import DictConfig, OmegaConf
@@ -18,6 +18,41 @@ import pickle
 
 logger = logging.getLogger(__name__)
 DEFAULT_TRANSFORM = OmegaConf.create({"train": None, "val": None})
+
+
+class FlatFeatureStore(Mapping):
+    """Zero-copy read-only mmap store returning per-frame dicts identical to cached_feats.pkl."""
+
+    def __init__(self, flat_dir: Path):
+        self.flat_dir = Path(flat_dir)
+        self.vae_latents = np.load(self.flat_dir / "vae_latents.npy", mmap_mode="r")
+        self.rel_actions = np.load(self.flat_dir / "rel_actions.npy", mmap_mode="r")
+        self.reset = np.load(self.flat_dir / "reset.npy", mmap_mode="r")
+        self.discrete_action = np.load(self.flat_dir / "discrete_action.npy", mmap_mode="r")
+        yaw_path = self.flat_dir / "yaw.npy"
+        self.yaw = np.load(yaw_path, mmap_mode="r") if yaw_path.is_file() else None
+        self._length = int(self.vae_latents.shape[0])
+
+    def __len__(self) -> int:
+        return self._length
+
+    def __iter__(self):
+        return iter(range(self._length))
+
+    def __contains__(self, key) -> bool:
+        return isinstance(key, (int, np.integer)) and 0 <= int(key) < self._length
+
+    def __getitem__(self, idx: int) -> Dict[str, np.ndarray]:
+        i = int(idx)
+        item = {
+            "vae_latent": np.array(self.vae_latents[i], copy=False),
+            "rel_actions": np.array(self.rel_actions[i], copy=False),
+            "reset": np.array(self.reset[i], copy=False),
+            "discrete_action": np.array(self.discrete_action[i], copy=False),
+        }
+        if self.yaw is not None:
+            item["yaw"] = np.array(self.yaw[i], copy=False)
+        return item
 
 
 class LcvnDataModule(pl.LightningDataModule):
@@ -40,8 +75,8 @@ class LcvnDataModule(pl.LightningDataModule):
         self.val_datasets = None
         root_data_path = Path(root_data_dir)
         if not root_data_path.is_absolute():
-            assert training_repo_root is not None, "If root_data_path isn't absolute, please provide training_repo_root"
-            root_data_path = training_repo_root / root_data_path
+            base_root = Path(training_repo_root) if training_repo_root is not None else Path(__file__).resolve().parents[2]
+            root_data_path = (base_root / root_data_path).resolve()
         self.train_split_name = train_split_name
         self.val_split_name = val_split_name
         self.training_dir = root_data_path / self.train_split_name
@@ -52,13 +87,13 @@ class LcvnDataModule(pl.LightningDataModule):
         self.batch_sampler = batch_sampler
         self.load_feats = load_feats
 
-        #self.use_shm = "shm_dataset" in self.datasets_cfg.vision_dataset._target_
-        self.use_shm = False
-
     def prepare_data(self, *args, **kwargs):
         # check if files already exist
         print("[LcvnDataModule] prepare_data: start", flush=True)
-        dataset_exist = np.any([len(list(self.training_dir.glob(extension))) for extension in ["*.npz", "*.pkl", "*.pt"]])
+        dataset_exist = (
+            (self.training_dir / "cached_feats_flat").is_dir()
+            or np.any([len(list(self.training_dir.glob(extension))) for extension in ["*.npz", "*.pkl", "*.pt"]])
+        )
 
         # download and unpack images
         if not dataset_exist:
@@ -69,16 +104,6 @@ class LcvnDataModule(pl.LightningDataModule):
                 https://github.com/mees/calvin/tree/main/dataset"""
             )
             exit()
-
-        if self.use_shm:
-            # When using shared memory dataset, initialize lookups
-            train_shmem_loader = SharedMemoryLoader(self.datasets_cfg, self.training_dir)
-            train_shm_lookup = train_shmem_loader.load_data_in_shared_memory()
-
-            val_shmem_loader = SharedMemoryLoader(self.datasets_cfg, self.val_dir)
-            val_shm_lookup = val_shmem_loader.load_data_in_shared_memory()
-
-            save_shm_lookup(train_shm_lookup, val_shm_lookup)
         print("[LcvnDataModule] prepare_data: done", flush=True)
 
     def setup(self, stage=None):
@@ -96,9 +121,6 @@ class LcvnDataModule(pl.LightningDataModule):
         self.val_transforms = {key: torchvision.transforms.Compose(val) for key, val in self.val_transforms.items()}
         self.train_datasets, self.val_datasets = {}, {}
 
-        if self.use_shm:
-            train_shm_lookup, val_shm_lookup = load_shm_lookup()
-
         if self.load_feats:
             print("[LcvnDataModule] setup: loading cached features", flush=True)
             train_features = self.load_latent_dataset(self.training_dir / "cached_feats.pkl")
@@ -112,9 +134,6 @@ class LcvnDataModule(pl.LightningDataModule):
                 dataset, datasets_dir=self.training_dir, transforms=self.train_transforms
             )
             val_dataset = hydra.utils.instantiate(dataset, datasets_dir=self.val_dir, transforms=self.val_transforms)
-            if self.use_shm:
-                train_dataset.setup_shm_lookup(train_shm_lookup)
-                val_dataset.setup_shm_lookup(val_shm_lookup)
 
             if self.load_feats:
                 train_dataset.setup_features(train_features)
@@ -136,7 +155,12 @@ class LcvnDataModule(pl.LightningDataModule):
             actions = [0, 0, 0, 0]
             for key, dataset in self.train_datasets.items():
                 # Prefer fast path when cached features are available
-                if fast_scan and hasattr(dataset, "features") and isinstance(dataset.features, dict):
+                if fast_scan and hasattr(dataset, "features") and isinstance(dataset.features, FlatFeatureStore):
+                    arr = np.asarray(dataset.features.discrete_action[:sample_count]).flatten()
+                    for vi in arr:
+                        if 0 <= int(vi) < len(actions):
+                            actions[int(vi)] += 1
+                elif fast_scan and hasattr(dataset, "features") and isinstance(dataset.features, dict):
                     scanned = 0
                     for _, item in dataset.features.items():
                         da = item.get("discrete_action", None)
@@ -263,12 +287,15 @@ class LcvnDataModule(pl.LightningDataModule):
             return combined_val_loaders
 
     def load_latent_dataset(self, features_path):
+        flat_dir = Path(features_path).parent / "cached_feats_flat"
+        if flat_dir.is_dir() and (flat_dir / "vae_latents.npy").is_file():
+            logger.info(f"Loading mmap flat features from {flat_dir}...")
+            return FlatFeatureStore(flat_dir)
         if features_path.is_file():
             logger.info("Loading preloaded features from cache...")
             with open(str(features_path), "rb") as f:
                 return pickle.load(f)
-        else:
-            raise ValueError("Cached features not found. Generate features via featurizer.py")
+        raise ValueError(f"Cached features not found at {flat_dir} or {features_path}.")
 
     def _extract_id_from_filename(self, filename):
         """Helper function to extract numeric ID from episode filename."""

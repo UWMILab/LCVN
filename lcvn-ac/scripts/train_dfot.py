@@ -75,16 +75,12 @@ def train_dfot(cfg: DictConfig) -> None:
     # In pure inference mode, DFoT replaces external world_model
     log_rank_0("🌍 DFoT mode: DFoT acts as Lcvn WorldModel and handles environment prediction")
     
-    # Check if explicit ckpt_path is provided (precise ckpt selection)
+    # Check if explicit ckpt_path is provided (precise ckpt selection; never swallow missing file)
     explicit_ckpt = None
-    try:
-        if hasattr(cfg, "ckpt_path") and cfg.ckpt_path:
-            explicit_ckpt = Path(cfg.ckpt_path)
-            if not explicit_ckpt.exists():
-                raise FileNotFoundError(f"Specified ckpt does not exist: {explicit_ckpt}")
-    except Exception as e:
-        log_rank_0(f"⚠️ Explicit ckpt_path error: {e}")
-        explicit_ckpt = None
+    if hasattr(cfg, "ckpt_path") and cfg.ckpt_path:
+        explicit_ckpt = Path(cfg.ckpt_path)
+        if not explicit_ckpt.exists():
+            raise FileNotFoundError(f"Specified ckpt does not exist: {explicit_ckpt}")
 
     # Discover available checkpoint
     ag_chk = explicit_ckpt if explicit_ckpt is not None else get_last_checkpoint(model_dir)

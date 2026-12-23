@@ -46,7 +46,6 @@ def unwrap_shortcuts(
     All shortcuts should be in the form of `@shortcut_name`.
     Example:
     - @latent -> unwrap configurations/latent/base.yaml and configurations/latent/dataset_name.yaml
-    - @DiT/social_xl -> unwrap configurations/DiT/social_xl.yaml
     """
     # find the default dataset
     defaults = OmegaConf.load(f"{config_path}/{config_name}.yaml").defaults
