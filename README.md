@@ -163,15 +163,14 @@ cd lcvn-wm
 bash build_lcvn_pipeline.sh
 ```
 
-Or download the preprocessed files from Hugging Face to skip Steps 1–6: download [`vae.ckpt`](https://huggingface.co/fly1113/LCVN_Model/blob/main/vae.ckpt) and place it at `outputs/vae.ckpt`, and download [`processed_lcvn.tar`](https://huggingface.co/datasets/fly1113/LCVN/blob/main/processed_lcvn.tar) and extract it to `lcvn-wm/data/lcvn/`:
+Or download the preprocessed files from Hugging Face to skip Steps 1–6: download [`vae.ckpt`](https://huggingface.co/fly1113/LCVN_Model/blob/main/vae.ckpt) and place it at `outputs/vae.ckpt`, and download [`processed_lcvn.tar`](https://huggingface.co/datasets/fly1113/LCVN/blob/main/processed_lcvn.tar) and extract it to `lcvn-wm/data/lcvn/`.
 
 ```bash
-# run from the repository root (LCVN/)
-mkdir -p lcvn-wm/data/lcvn
-tar -xf processed_lcvn.tar -C lcvn-wm/data/lcvn
+# run inside lcvn-wm/
+wget -c https://huggingface.co/datasets/fly1113/LCVN/resolve/main/processed_lcvn.tar
+mkdir -p data/lcvn
+tar -xf processed_lcvn.tar -C data/lcvn
 ```
-
-> If you are already inside `lcvn-wm/`, use `mkdir -p data/lcvn && tar -xf processed_lcvn.tar -C data/lcvn`.
 
 Expected processed layout under `LCVN/`:
 
@@ -220,9 +219,6 @@ python -m main '+name=LcvnWM_Social_DiT_XL' dataset=lcvn algorithm=ldit_video_so
 > For online wandb logging, prepend `WANDB_MODE=online` and append `wandb.entity=<YOUR_WANDB_ENTITY>`. To resume from a checkpoint, append `load='"/path/to/checkpoint.ckpt"'` (the nested quotes are required by Hydra to parse paths containing `=`). The latest checkpoint is automatically copied to `outputs/social_dit_xl_lang.ckpt` at the end of training.
 
 ### Evaluation
-
-> [!NOTE]
-> LCVN-WM evaluation requires raw validation frames extracted by `bash download_data.sh` under `data/lcvn/{val_seen,val_unseen}/*.jpg` (unlike LCVN-AC evaluation, which only requires `processed_lcvn.tar`).
 
 **Validation on seen environments**
 
@@ -274,9 +270,6 @@ LCVN_VAL_SPLIT_NAME=validation_seen ./train_ac.sh datamodule.batch_size=32
 > `train_ac.sh` uses 4 GPUs by default; for a single GPU, prepend `NPROC=1` (`trainer.devices` is set to `1` automatically). To resume, append `ckpt_path=/path/to/model_weights/last.ckpt`. `LCVN_VAL_SPLIT_NAME` selects the validation split (`validation_seen` or `validation_unseen`). Training data is read from `datamodule.root_data_dir` (default `../lcvn-wm/data/lcvn`), and checkpoints are written to `lcvn-ac/logs/dfot_training/.../model_weights/`.
 
 ### Evaluation
-
-> [!NOTE]
-> `--vae-ckpt` defaults to `../outputs/vae.ckpt` (overriding any absolute path embedded in older checkpoints). LCVN-AC evaluation only requires `processed_lcvn.tar`; raw `data/lcvn/*.jpg` frames are not needed.
 
 **Validation on seen environments**
 
