@@ -250,9 +250,8 @@ Before training, verify `config/train_dfot.yaml` has the correct checkpoint path
 - `dfot_checkpoint_path: ../outputs/social_dit_xl_lang.ckpt`
 - `dfot_vae_checkpoint_path: ../outputs/vae.ckpt`
 
-### Pretrained Checkpoints
 
-We optimized the training speed of LCVN-WM and LCVN-AC, so some metrics may differ slightly from the paper.
+We optimized the training/inference speed of LCVN-WM and LCVN-AC, so some metrics may differ slightly from the paper.
 
 You can train from scratch with the following command:
 
