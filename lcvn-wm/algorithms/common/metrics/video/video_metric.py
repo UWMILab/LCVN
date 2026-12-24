@@ -15,11 +15,13 @@ from .inception_score import InceptionScore
 from .types import VideoMetricType, VideoMetricModelType
 try:
     from .lpips import LearnedPerceptualImagePatchSimilarity
+    from .dreamsim import DreamSim
     from .vbench import VBench
     from .shared_registry import SharedVideoMetricModelRegistry
 except Exception:
     # Allow missing metric libraries in pure inference mode
     LearnedPerceptualImagePatchSimilarity = None
+    DreamSim = None
     VBench = None
     SharedVideoMetricModelRegistry = None
 
@@ -61,6 +63,7 @@ class VideoMetric(nn.Module):
         VideoMetricType.MSE,
         VideoMetricType.SSIM,
         VideoMetricType.PSNR,
+        VideoMetricType.DREAMSIM,
     }
 
     def __init__(
@@ -94,6 +97,8 @@ class VideoMetric(nn.Module):
                     module = StructuralSimilarityIndexMeasure(data_range=1.0)
                 case VideoMetricType.PSNR:
                     module = PeakSignalNoiseRatio(data_range=1.0)
+                case VideoMetricType.DREAMSIM:
+                    module = DreamSim(registry=registry)
                 case _:
                     raise ValueError(f"Unknown video metric type: {metric_type}")
             registry.register_for_metric(metric_type)

@@ -60,6 +60,7 @@ moviepy>=1.0.0
 torchmetrics==0.11.4
 lpips>=0.1.4
 torch-fidelity>=0.3.0
+dreamsim==0.2.1
 evo==1.31.1
 
 # Sentence Transformers

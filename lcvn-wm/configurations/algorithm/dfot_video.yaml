@@ -94,13 +94,10 @@ logging:
   max_num_videos: 8
   n_metrics_frames: null
   metrics:
-    - fvd
-    - is
-    - fid
-    - lpips
-    - mse
-    - psnr
     - ssim
+    - psnr
+    - lpips
+    - dreamsim
   metrics_batch_size: 16
   sanity_generation: False # generate video samples during sanity check
   raw_dir: null

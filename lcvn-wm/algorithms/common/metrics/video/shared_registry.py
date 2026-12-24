@@ -1,4 +1,5 @@
 from typing import Dict, List
+import os
 from torch import nn, Tensor
 from torchmetrics.image.lpip import NoTrainLpips
 from torchmetrics.image.fid import NoTrainInceptionV3
@@ -15,6 +16,7 @@ class SharedVideoMetricModelRegistry(nn.ModuleDict):
 
     METRIC_TO_MODELS: Dict[VideoMetricType, List[VideoMetricModelType]] = {
         VideoMetricType.LPIPS: [VideoMetricModelType.LPIPS],
+        VideoMetricType.DREAMSIM: [VideoMetricModelType.DREAMSIM],
         VideoMetricType.FID: [VideoMetricModelType.INCEPTION_V3],
         VideoMetricType.FVD: [VideoMetricModelType.I3D],
         VideoMetricType.IS: [VideoMetricModelType.I3D],
@@ -59,6 +61,24 @@ class SharedVideoMetricModelRegistry(nn.ModuleDict):
             case VideoMetricModelType.LPIPS:
                 with suppress_warnings():
                     self[model_type] = NoTrainLpips(net="vgg", verbose=False)
+            case VideoMetricModelType.DREAMSIM:
+                import sys
+                from dreamsim import dreamsim as load_dreamsim
+
+                cache_dir = os.environ.get("DREAMSIM_CACHE_DIR", "./models")
+                # DINO loaded by dreamsim imports top-level `utils`, which collides with lcvn-wm/utils.
+                saved_utils = {
+                    k: v for k, v in sys.modules.items() if k == "utils" or k.startswith("utils.")
+                }
+                for k in saved_utils:
+                    del sys.modules[k]
+                try:
+                    model, _ = load_dreamsim(pretrained=True, device="cpu", cache_dir=cache_dir)
+                finally:
+                    for k in [k for k in sys.modules if k == "utils" or k.startswith("utils.")]:
+                        del sys.modules[k]
+                    sys.modules.update(saved_utils)
+                self[model_type] = _DreamSimWrapper(model)
             case VideoMetricModelType.INCEPTION_V3:
                 self[model_type] = NoTrainInceptionV3(
                     name="inception-v3-compat", features_list=["2048"]
@@ -93,3 +113,21 @@ class SharedVideoMetricModelRegistry(nn.ModuleDict):
     def register_for_metric(self, metric_type: VideoMetricType):
         for model_type in self.METRIC_TO_MODELS[metric_type]:
             self._register_if_not_exists(model_type)
+
+
+class _DreamSimWrapper(nn.Module):
+    """Keeps DreamSim's internal extractor `.device` attributes synced after `.to(device)`."""
+
+    def __init__(self, model: nn.Module):
+        super().__init__()
+        self.model = model
+
+    def forward(self, img1: Tensor, img2: Tensor) -> Tensor:
+        base = self.model.get_base_model() if hasattr(self.model, "get_base_model") else self.model
+        target_device = img1.device
+        if hasattr(base, "extractor_list"):
+            for ext in base.extractor_list:
+                ext.device = target_device
+        if hasattr(base, "device"):
+            base.device = target_device
+        return self.model(img1, img2)
