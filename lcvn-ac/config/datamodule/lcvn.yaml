@@ -1,5 +1,5 @@
 defaults:
-  - datasets: vision_lang_social
+  - datasets: lang_only_social
   - transforms: none
   - proprioception_dims: robot_full
   - observation_space: havln_lang_rgb_rel
@@ -7,7 +7,7 @@ defaults:
 
 _target_: lcvn_ac.datasets.lcvn_data_module.LcvnDataModule
 _recursive_: false
-root_data_dir: ${oc.env:PWD}/lcvn-wm/data/lcvn
+root_data_dir: ../lcvn-wm/data/lcvn
 train_split_name: training
 val_split_name: validation_seen
 action_space: 4
@@ -18,4 +18,4 @@ load_feats: true
 
 batch_size: 1024
 seq_len: 10
-min_window_size: 1
+min_window_size: 2

@@ -2,7 +2,8 @@ defaults:
   - base_video
 
 # Dataset paths
-save_dir: ${oc.env:PWD}/data/lcvn
+save_dir: ${oc.env:PWD,.}/data/lcvn
+action_frame: ego
 suffix: "latent"
 # Latent configuration
 latent:

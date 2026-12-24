@@ -1,3 +1,6 @@
 _target_: lcvn_ac.utils.distributions.Distribution
 dist: "continuous"
-plan_features: 256
+plan_features: 32
+min_std: 0.05
+max_std: 1.0
+mean_scale: 5.0

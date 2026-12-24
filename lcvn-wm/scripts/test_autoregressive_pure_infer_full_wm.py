@@ -1,6 +1,6 @@
 import sys
 from pathlib import Path
-from typing import Dict, Any, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 import torch
 
 wm_root = Path(__file__).resolve().parents[1]
@@ -11,12 +11,52 @@ from pure_infer import LDiTPureInference
 
 def quaternion_to_yaw(quats: torch.Tensor) -> torch.Tensor:
     qw, qx, qy, qz = quats[:, 0], quats[:, 1], quats[:, 2], quats[:, 3]
-    siny_cosp = 2 * (qw * qz + qx * qy)
-    cosy_cosp = 1 - 2 * (qy * qy + qz * qz)
+    siny_cosp = 2.0 * (qw * qz + qx * qy)
+    cosy_cosp = 1.0 - 2.0 * (qy * qy + qz * qz)
     return torch.atan2(siny_cosp, cosy_cosp)
 
 
-def load_social_sample(data_dir: Path, split: str, sample_idx: int) -> Tuple[torch.Tensor, torch.Tensor, Dict[str, Any]]:
+def compute_delta_actions(
+    conditions_slice: torch.Tensor, action_frame: str = "ego"
+) -> torch.Tensor:
+    """
+    Compute W-1 transitions [dx, dy, dyaw, dt] from W pose rows in float64
+    without internal zero-padding (pure_infer.predict prepends the single zero-pad).
+    """
+    cond_f64 = torch.as_tensor(conditions_slice, dtype=torch.float64)
+    if cond_f64.shape[0] <= 1:
+        return torch.empty((0, 4), dtype=torch.float32)
+
+    pos = cond_f64[:, :3]
+    quats = cond_f64[:, 3:7]
+    dx_world = pos[1:, 0] - pos[:-1, 0]
+    dy_world = pos[1:, 1] - pos[:-1, 1]
+    yaw = quaternion_to_yaw(quats)
+
+    if action_frame == "ego":
+        yaw_prev = yaw[:-1]
+        cos_y = torch.cos(yaw_prev)
+        sin_y = torch.sin(yaw_prev)
+        dx = cos_y * dx_world + sin_y * dy_world
+        dy = -sin_y * dx_world + cos_y * dy_world
+    elif action_frame == "world":
+        dx = dx_world
+        dy = dy_world
+    else:
+        raise ValueError(f"Unsupported action_frame={action_frame!r}; expected 'ego' or 'world'.")
+
+    dyaw_raw = yaw[1:] - yaw[:-1]
+    dyaw = torch.atan2(torch.sin(dyaw_raw), torch.cos(dyaw_raw))
+    dt = torch.full_like(dx, 0.1)
+    return torch.stack([dx, dy, dyaw, dt], dim=-1).to(dtype=torch.float32)
+
+
+def load_social_sample(
+    data_dir: Path,
+    split: str,
+    sample_idx: int,
+    action_frame: str = "ego",
+) -> Tuple[torch.Tensor, torch.Tensor, Dict[str, Any]]:
     metadata_path = data_dir / "metadata" / f"{split}.pt"
     latent_dir = data_dir / "latents" / split
     metadata = torch.load(metadata_path, map_location="cpu", weights_only=False)
@@ -24,36 +64,37 @@ def load_social_sample(data_dir: Path, split: str, sample_idx: int) -> Tuple[tor
     scene = vm["scene"]
     traj_id = vm["trajectory_id"]
     conditions = vm["conditions"]
+    instruction = vm.get("instruction", "") or ""
     latent_path = latent_dir / f"{scene}_{traj_id}_latent.pt"
     latents_all = torch.load(latent_path, map_location="cpu", weights_only=False)
     history_latents = latents_all[:4].unsqueeze(0)
-    conds_4 = torch.as_tensor(conditions[:4], dtype=torch.float32)
-    pos = conds_4[:, :3]
-    quats = conds_4[:, 3:]
-    dx = torch.zeros(4, dtype=torch.float32)
-    dy = torch.zeros(4, dtype=torch.float32)
-    if pos.shape[0] > 1:
-        dx[1:] = pos[1:, 0] - pos[:-1, 0]
-        dy[1:] = pos[1:, 1] - pos[:-1, 1]
-    yaw = quaternion_to_yaw(quats)
-    dyaw = torch.zeros(4, dtype=torch.float32)
-    if yaw.shape[0] > 1:
-        d = yaw[1:] - yaw[:-1]
-        dyaw[1:] = torch.atan2(torch.sin(d), torch.cos(d))
-    dt = torch.full((4,), 0.1, dtype=torch.float32)
-    actions = torch.stack([dx, dy, dyaw, dt], dim=-1).unsqueeze(0)
-    meta = {"scene": scene, "traj_id": traj_id, "latents_all": latents_all, "conditions_all": torch.as_tensor(conditions, dtype=torch.float32)}
+
+    conds_5 = torch.as_tensor(conditions[:5], dtype=torch.float64)
+    if conds_5.shape[0] < 5:
+        raise ValueError(
+            f"Sample {sample_idx} ({scene}_{traj_id}) has only {conds_5.shape[0]} conditions; need >= 5."
+        )
+    actions = compute_delta_actions(conds_5, action_frame=action_frame).unsqueeze(0)
+    meta = {
+        "scene": scene,
+        "traj_id": traj_id,
+        "instruction": str(instruction),
+        "latents_all": latents_all,
+        "conditions_all": torch.as_tensor(conditions, dtype=torch.float64),
+    }
     return history_latents, actions, meta
 
 
 def save_image_png(img: torch.Tensor, path: Path) -> None:
     try:
         from torchvision.utils import save_image
+
         if img.ndim == 4 and img.shape[0] == 1:
             img = img[0]
         save_image(img.clamp(0, 1), str(path))
     except Exception:
         from PIL import Image
+
         if img.ndim == 4 and img.shape[0] == 1:
             img = img[0]
         img = img.clamp(0, 1)
@@ -72,19 +113,35 @@ def compute_psnr(pred: torch.Tensor, gt: torch.Tensor) -> float:
     if mse <= 1e-12:
         return 99.0
     import math
+
     return float(20.0 * math.log10(1.0) - 10.0 * math.log10(mse))
 
 
-def autoregressive_rollout(inferencer, history_latents: torch.Tensor, actions: torch.Tensor, meta: Dict[str, Any], device: str, output_dir: Path, horizon: int, force_sampling_steps: int) -> Dict[str, Any]:
+def autoregressive_rollout(
+    inferencer,
+    history_latents: torch.Tensor,
+    actions: torch.Tensor,
+    meta: Dict[str, Any],
+    device: str,
+    output_dir: Path,
+    horizon: int,
+    force_sampling_steps: int,
+    action_frame: str = "ego",
+) -> Dict[str, Any]:
     try:
         if hasattr(inferencer.model, "sampling_timesteps"):
             inferencer.model.sampling_timesteps = force_sampling_steps
-        if hasattr(inferencer.model, "diffusion_model") and hasattr(inferencer.model.diffusion_model, "sampling_timesteps"):
+        if hasattr(inferencer.model, "diffusion_model") and hasattr(
+            inferencer.model.diffusion_model, "sampling_timesteps"
+        ):
             inferencer.model.diffusion_model.sampling_timesteps = force_sampling_steps
     except Exception:
         pass
     latents_all: torch.Tensor = meta["latents_all"]
-    conditions_all: torch.Tensor = meta["conditions_all"].to(device)
+    conditions_all: torch.Tensor = meta["conditions_all"]
+    instruction: str = meta.get("instruction", "")
+    i_clip = inferencer.encode_instructions([instruction], batch_size=1)
+
     hist = history_latents.clone().to(device)
     acts = actions.clone().to(device)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -102,14 +159,14 @@ def autoregressive_rollout(inferencer, history_latents: torch.Tensor, actions: t
         for k in range(1, horizon + 1):
             gt_index = 4 + k - 1
             gt_available = gt_index < T_total
-            gt_latent_k = latents_all[gt_index].unsqueeze(0).to(device) if gt_available else None
-            pred_latent, _ = inferencer.predict(hist, acts, return_rgb=False)
-            
-            # Decode latents
-            # Since we have regenerated latents with the correct VAE checkpoint,
-            # no scaling correction is needed.
-            scale_factor = 1.0
-            pred_rgb = inferencer._decode_latents(pred_latent * scale_factor)
+            gt_latent_k = (
+                latents_all[gt_index].unsqueeze(0).to(device) if gt_available else None
+            )
+            pred_latent, _ = inferencer.predict(
+                hist, acts, return_rgb=False, i_clip=i_clip
+            )
+
+            pred_rgb = inferencer._decode_latents(pred_latent)
 
             torch.save(pred_latent.detach().cpu(), pred_latent_dir / f"step_{k:02d}.pt")
             if pred_rgb is not None:
@@ -117,42 +174,36 @@ def autoregressive_rollout(inferencer, history_latents: torch.Tensor, actions: t
             if gt_latent_k is not None:
                 torch.save(gt_latent_k.detach().cpu(), gt_latent_dir / f"step_{k:02d}.pt")
                 try:
-                    # GT latents from dataset are raw VAE latents (not normalized by data stats),
-                    # so we can directly decode them.
-                    gt_rgb = inferencer._decode_latents(gt_latent_k * scale_factor)
+                    gt_rgb = inferencer._decode_latents(gt_latent_k)
                     save_image_png(gt_rgb, gt_rgb_dir / f"step_{k:02d}.png")
                     if pred_rgb is not None:
                         psnr = compute_psnr(pred_rgb, gt_rgb)
                         f.write(f"step={k}, psnr={psnr:.3f}\n")
                 except Exception as e:
                     print(f"Error decoding GT latent: {e}")
-                    pass
+
             hist = torch.cat([hist[:, 1:], pred_latent.unsqueeze(1)], dim=1)
-            idx_new = 4 + k - 1
-            if idx_new < conditions_all.shape[0]:
-                pos_prev = conditions_all[idx_new - 1, :3]
-                pos_cur = conditions_all[idx_new, :3]
-                dx_new = pos_cur[0] - pos_prev[0]
-                dy_new = pos_cur[1] - pos_prev[1]
-                quat_prev = conditions_all[idx_new - 1, 3:]
-                quat_cur = conditions_all[idx_new, 3:]
-                yaw_prev = quaternion_to_yaw(quat_prev.unsqueeze(0))[0]
-                yaw_cur = quaternion_to_yaw(quat_cur.unsqueeze(0))[0]
-                dyaw_new = torch.atan2(torch.sin(yaw_cur - yaw_prev), torch.cos(yaw_cur - yaw_prev))
-                dt_new = torch.tensor(0.1, device=device)
+            idx_cur = 4 + k
+            idx_prev = idx_cur - 1
+            if idx_cur < conditions_all.shape[0]:
+                new_action = (
+                    compute_delta_actions(
+                        conditions_all[idx_prev : idx_cur + 1], action_frame=action_frame
+                    )
+                    .view(1, 1, 4)
+                    .to(device=device, dtype=torch.float32)
+                )
             else:
-                dx_new = torch.tensor(0.0, device=device)
-                dy_new = torch.tensor(0.0, device=device)
-                dyaw_new = torch.tensor(0.0, device=device)
-                dt_new = torch.tensor(0.1, device=device)
-            zero_first = acts[:, :1, :]
-            keep_last_two = acts[:, 2:, :]
-            new_action = torch.stack([dx_new, dy_new, dyaw_new, dt_new]).view(1, 1, 4)
-            acts = torch.cat([zero_first, keep_last_two, new_action], dim=1)
+                new_action = torch.tensor(
+                    [[[0.0, 0.0, 0.0, 0.1]]], device=device, dtype=torch.float32
+                )
+            acts = torch.cat([acts[:, 1:, :], new_action], dim=1)
     return {"saved_steps": horizon}
 
 
-def find_valid_samples(data_dir: Path, split: str, min_frames: int, max_count: int) -> List[int]:
+def find_valid_samples(
+    data_dir: Path, split: str, min_frames: int, max_count: int
+) -> List[int]:
     metadata_path = data_dir / "metadata" / f"{split}.pt"
     latent_dir = data_dir / "latents" / split
     md = torch.load(metadata_path, map_location="cpu", weights_only=False)
@@ -166,7 +217,12 @@ def find_valid_samples(data_dir: Path, split: str, min_frames: int, max_count: i
             continue
         try:
             lat = torch.load(lp, map_location="cpu", weights_only=False)
-            if lat.shape[0] >= min_frames:
+            conds = md["conditions"][idx] if "conditions" in md else None
+            if (
+                lat.shape[0] >= min_frames
+                and conds is not None
+                and len(conds) >= min_frames
+            ):
                 res.append(idx)
                 if len(res) >= max_count:
                     break
@@ -175,7 +231,9 @@ def find_valid_samples(data_dir: Path, split: str, min_frames: int, max_count: i
     return res
 
 
-def gather_targets(data_dir: Path, targets: List[Tuple[str, str]], split: str) -> List[int]:
+def gather_targets(
+    data_dir: Path, targets: List[Tuple[str, str]], split: str
+) -> List[int]:
     metadata_path = data_dir / "metadata" / f"{split}.pt"
     md = torch.load(metadata_path, map_location="cpu", weights_only=False)
     total = len(md["scene"])
@@ -192,9 +250,13 @@ def gather_targets(data_dir: Path, targets: List[Tuple[str, str]], split: str) -
 
 def main():
     import argparse
+
     parser = argparse.ArgumentParser()
     parser.add_argument("--data-dir", type=str, default="data/lcvn")
-    parser.add_argument("--dfot-ckpt", type=str, default="../outputs/social_dit_xl.ckpt")
+    parser.add_argument(
+        "--dfot-ckpt", type=str, default="../outputs/social_dit_xl_lang.ckpt"
+    )
+    parser.add_argument("--dfot-config", type=str, default=None)
     parser.add_argument("--vae-ckpt", type=str, default="../outputs/vae.ckpt")
     parser.add_argument("--out-dir", type=str, default="autoreg_vis")
     parser.add_argument("--split", type=str, default="validation_seen")
@@ -203,6 +265,9 @@ def main():
     parser.add_argument("--device", type=str, default="cuda:0")
     parser.add_argument("--force-sampling-steps", type=int, default=50)
     parser.add_argument("--horizon", type=int, default=-1)
+    parser.add_argument(
+        "--action-frame", type=str, default=None, choices=["ego", "world"]
+    )
     parser.add_argument("--no-ema", action="store_true", default=False)
     args = parser.parse_args()
 
@@ -215,7 +280,9 @@ def main():
         vae_checkpoint_path=args.vae_ckpt,
         device=device,
         use_ema=not args.no_ema,
+        dfot_config_path=args.dfot_config,
     )
+    action_frame = args.action_frame or inferencer.action_frame
 
     if args.targets.strip():
         pairs = []
@@ -229,23 +296,41 @@ def main():
             return
     else:
         min_frames = 5 if args.horizon == -1 else (4 + args.horizon)
-        idxs = find_valid_samples(data_dir, args.split, min_frames, args.num_trajectories)
-        if len(idxs) < args.num_trajectories:
-            idxs = idxs
+        idxs = find_valid_samples(
+            data_dir, args.split, min_frames, args.num_trajectories
+        )
 
     for sample_idx in idxs[: args.num_trajectories]:
-        hist, acts, meta = load_social_sample(data_dir, args.split, sample_idx)
-        H = args.horizon if args.horizon != -1 else int(meta["latents_all"].shape[0]) - 4
+        hist, acts, meta = load_social_sample(
+            data_dir, args.split, sample_idx, action_frame=action_frame
+        )
+        H = (
+            args.horizon
+            if args.horizon != -1
+            else int(meta["latents_all"].shape[0]) - 4
+        )
         if H <= 0:
             print(f"skip {sample_idx}: insufficient frames")
             continue
         hist = hist.to(device)
         acts = acts.to(device)
-        out_dir = out_dir_root / f"{args.split}_sample_{sample_idx:03d}_{meta['scene']}_{meta['traj_id']}"
-        autoregressive_rollout(inferencer, hist, acts, meta, device, out_dir, horizon=H, force_sampling_steps=args.force_sampling_steps)
+        out_dir = (
+            out_dir_root
+            / f"{args.split}_sample_{sample_idx:03d}_{meta['scene']}_{meta['traj_id']}"
+        )
+        autoregressive_rollout(
+            inferencer,
+            hist,
+            acts,
+            meta,
+            device,
+            out_dir,
+            horizon=H,
+            force_sampling_steps=args.force_sampling_steps,
+            action_frame=action_frame,
+        )
         print(f"saved: {out_dir}")
 
 
 if __name__ == "__main__":
     main()
-

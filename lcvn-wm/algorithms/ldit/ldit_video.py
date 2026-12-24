@@ -821,7 +821,14 @@ class DFoTVideo(BasePytorchAlgo):
             n_chunks = len(current_plan)
             _inst_feat_interp = None
             if i_clip is not None and n_chunks > 0:
-                _inst_feat_interp = i_clip.repeat(n_chunks, 1, 1)
+                if isinstance(i_clip, tuple):
+                    _ic, _im = i_clip
+                    _inst_feat_interp = (
+                        _ic.repeat(n_chunks, 1, 1),
+                        _im.repeat(n_chunks, 1) if _im is not None else None,
+                    )
+                else:
+                    _inst_feat_interp = i_clip.repeat(n_chunks, 1, 1)
 
             xs_pred = []
             # Interpolate the video in parallel,
@@ -829,11 +836,19 @@ class DFoTVideo(BasePytorchAlgo):
             max_batch_size = (
                 self.cfg.tasks.interpolation.max_batch_size or current_context.shape[0]
             )
-            inst_feat_splits = (
-                _inst_feat_interp.split(max_batch_size, 0)
-                if _inst_feat_interp is not None
-                else [None] * max(1, current_context.shape[0] // max_batch_size)
-            )
+            n_splits = max(1, (current_context.shape[0] + max_batch_size - 1) // max_batch_size)
+            if isinstance(_inst_feat_interp, tuple):
+                _ic_splits = _inst_feat_interp[0].split(max_batch_size, 0)
+                _im_splits = (
+                    _inst_feat_interp[1].split(max_batch_size, 0)
+                    if _inst_feat_interp[1] is not None
+                    else [None] * len(_ic_splits)
+                )
+                inst_feat_splits = list(zip(_ic_splits, _im_splits))
+            elif _inst_feat_interp is not None:
+                inst_feat_splits = _inst_feat_interp.split(max_batch_size, 0)
+            else:
+                inst_feat_splits = [None] * n_splits
             for (
                 current_context_chunk,
                 current_context_mask_chunk,
@@ -1451,9 +1466,18 @@ class DFoTVideo(BasePytorchAlgo):
                 # expand i_clip for NFE if needed
                 _inst_feat = i_clip
                 if _inst_feat is not None and nfe > 1:
-                    _inst_feat = repeat(
-                        _inst_feat, "b ... -> (b nfe) ...", nfe=nfe
-                    ).clone()
+                    if isinstance(_inst_feat, tuple):
+                        _ic, _im = _inst_feat
+                        _inst_feat = (
+                            repeat(_ic, "b ... -> (b nfe) ...", nfe=nfe).clone(),
+                            repeat(_im, "b ... -> (b nfe) ...", nfe=nfe).clone()
+                            if _im is not None
+                            else None,
+                        )
+                    else:
+                        _inst_feat = repeat(
+                            _inst_feat, "b ... -> (b nfe) ...", nfe=nfe
+                        ).clone()
 
                 xs_pred = self.diffusion_model.sample_step(
                     xs_pred,

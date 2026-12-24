@@ -1,4 +1,6 @@
-import numpy as np
+import importlib.util
+from pathlib import Path
+
 import torch
 import torch.nn.functional as F
 from torchvision import transforms
@@ -9,59 +11,29 @@ from pytorch_msssim import ssim
 import lpips
 from dreamsim import dreamsim
 
-# pos
-from evo.core.trajectory import PoseTrajectory3D
-from evo.core import sync
-from evo.core import metrics
-import evo.main_ape as main_ape
-import evo.main_rpe as main_rpe
-from evo.core.metrics import PoseRelation
+_AC_METRICS_PATH = (
+    Path(__file__).resolve().parents[2] / "lcvn-ac" / "lcvn_ac" / "utils" / "metrics.py"
+)
+_spec = importlib.util.spec_from_file_location("_lcvn_ac_metrics", _AC_METRICS_PATH)
+if _spec is None or _spec.loader is None:
+    raise ImportError(f"Unable to load metrics from {_AC_METRICS_PATH}")
+_ac_metrics = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_ac_metrics)
 
-def coords_to_evo_traj(coords_xy_yaw: np.ndarray) -> PoseTrajectory3D:
-    positions_xyz = np.zeros((len(coords_xy_yaw), 3))
-    positions_xyz[:, :2] = coords_xy_yaw[:, :2]
-
-    orientations_quat_wxyz = np.zeros((len(coords_xy_yaw), 4))
-    yaws = coords_xy_yaw[:, 2]
-    orientations_quat_wxyz[:, 0] = np.cos(yaws / 2)
-    orientations_quat_wxyz[:, 3] = np.sin(yaws / 2)
-
-    timestamps = np.arange(len(coords_xy_yaw), dtype=np.float64)
-
-    return PoseTrajectory3D(
-        positions_xyz=positions_xyz,
-        orientations_quat_wxyz=orientations_quat_wxyz,
-        timestamps=timestamps
-    )
-
-def eval_ate_rpe(traj_ref: PoseTrajectory3D, traj_pred: PoseTrajectory3D) -> tuple[float, float, float]:
-    traj_ref, traj_pred = sync.associate_trajectories(traj_ref, traj_pred)
-
-    ate_result = main_ape.ape(
-        traj_ref, traj_pred, est_name='traj',
-        pose_relation=PoseRelation.translation_part,
-        align=False, correct_scale=False
-    )
-    ate = ate_result.stats['rmse']
-
-    rpe_trans_result = main_rpe.rpe(
-        traj_ref, traj_pred, est_name='traj',
-        pose_relation=PoseRelation.translation_part,
-        align=False, correct_scale=False,
-        delta=1, delta_unit=metrics.Unit.frames, rel_delta_tol=0.1
-    )
-    rpe_trans = rpe_trans_result.stats['rmse']
-
-    rpe_rot_result = main_rpe.rpe(
-        traj_ref, traj_pred, est_name='traj',
-        pose_relation=PoseRelation.rotation_part,
-        align=False, correct_scale=False,
-        delta=1, delta_unit=metrics.Unit.frames, rel_delta_tol=0.1
-    )
-    rpe_rot = rpe_rot_result.stats['rmse']
-
-    return ate, rpe_trans, rpe_rot
-
+EPS = _ac_metrics.EPS
+GAUSS_W = _ac_metrics.GAUSS_W
+GAUSS_X = _ac_metrics.GAUSS_X
+SR_MIN_RADIUS = _ac_metrics.SR_MIN_RADIUS
+absolute_trajectory_error = _ac_metrics.absolute_trajectory_error
+composite_score = _ac_metrics.composite_score
+coords_to_evo_traj = _ac_metrics.coords_to_evo_traj
+eval_ate_rpe = _ac_metrics.eval_ate_rpe
+evaluate_episode_worldnav = _ac_metrics.evaluate_episode_worldnav
+full_route_fidelity = _ac_metrics.full_route_fidelity
+heading_and_turn_fidelity = _ac_metrics.heading_and_turn_fidelity
+integrate_ego_trajectory = _ac_metrics.integrate_ego_trajectory
+relative_pose_error = _ac_metrics.relative_pose_error
+success_rate = _ac_metrics.success_rate
 
 
 class ImageMetricsCalculator:

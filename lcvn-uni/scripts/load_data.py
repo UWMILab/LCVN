@@ -68,8 +68,10 @@ def tokenize_dataset(
     test_split,
     model,
     processor,
-    max_source_length=2048,
+    max_source_length=3100,
     max_target_length=850,
+    vq_cache_dir=None,
+    dynamic_padding=False,
     **kwargs,
 ):
     tokenized_data = dict()
@@ -78,11 +80,20 @@ def tokenize_dataset(
 
     print(f"Max source length: {max_source_length}")
     print(f"Max target length: {max_target_length}")
+    if vq_cache_dir:
+        print(f"Using pre-encoded VQ cache: {vq_cache_dir} (dynamic_padding={dynamic_padding})")
 
     if not kwargs["interleave"]:
         tokenized_dataset_type = AnoleTokenizedDataset
     else:
         tokenized_dataset_type = InterleaveAnoleTokenizedDataset
+
+    common_kwargs = dict(kwargs)
+    if kwargs["interleave"]:
+        common_kwargs.update({
+            "vq_cache_dir": vq_cache_dir,
+            "dynamic_padding": dynamic_padding,
+        })
 
     if train_split:
         tokenized_train = tokenized_dataset_type(
@@ -92,7 +103,7 @@ def tokenize_dataset(
             processor=processor,
             input_max_length=max_source_length,
             label_max_length=max_target_length,
-            **kwargs,
+            **common_kwargs,
         )
         tokenized_data['train'] = tokenized_train
     if eval_split:
@@ -103,7 +114,7 @@ def tokenize_dataset(
             processor=processor,
             input_max_length=max_source_length,
             label_max_length=max_target_length,
-            **kwargs,
+            **common_kwargs,
         )
         tokenized_data['eval'] = tokenized_eval
     if test_split:
@@ -114,7 +125,7 @@ def tokenize_dataset(
             processor=processor,
             input_max_length=max_source_length,
             label_max_length=max_target_length,
-            **kwargs,
+            **common_kwargs,
         )
         tokenized_data['test'] = tokenized_test
     return tokenized_data, max_source_length, max_target_length

@@ -75,17 +75,6 @@ class AnoleforConditionalGeneration(ChameleonForConditionalGeneration):
 
         super().update_step(step)
     
-    def reset_memory_bank(self):
-
-        if hasattr(self, 'memory_bank_initialized'):
-            self.memory_bank_initialized = False
-        
-        if hasattr(super(), 'reset_memory_bank'):
-            super().reset_memory_bank()
-        
-        if hasattr(self, 'model') and hasattr(self.model, 'reset_memory_bank'):
-            self.model.reset_memory_bank()
-    
     def generate(
             self,
             inputs: Optional[torch.Tensor] = None,

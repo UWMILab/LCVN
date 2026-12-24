@@ -68,7 +68,8 @@ if [[ "$RUN_STEP1" == "1" ]]; then
             --build_metadata_from_recon \
             --recon_root "$RAW_DATA/$raw_split" \
             --metadata_dir "$DATA_DIR/metadata" \
-            --output_split "$processed_split"
+            --output_split "$processed_split" \
+            --relative_to "$DATA_DIR"
     done <<'EOF'
 train:training
 val_seen:validation_seen
@@ -114,7 +115,8 @@ if [[ "$RUN_STEP3" == "1" ]]; then
         python dataset/build_cache.py \
             --dataset_root "$DATA_DIR" \
             --split "$split" \
-            --output_root "$DATA_DIR"
+            --output_root "$DATA_DIR" \
+            --action-frame "${AC_ACTION_FRAME:-ego}"
     done
     cd "$WM_DIR"
     log "Step 3 done. Cache at $DATA_DIR/{training,validation_seen,validation_unseen}/"
@@ -169,7 +171,8 @@ if [[ "$RUN_STEP6" == "1" ]]; then
         python dataset/build_cache.py \
             --dataset_root "$DATA_DIR" \
             --split "$split" \
-            --output_root "$DATA_DIR"
+            --output_root "$DATA_DIR" \
+            --action-frame "${AC_ACTION_FRAME:-ego}"
     done
     log "Step 6 done."
 fi

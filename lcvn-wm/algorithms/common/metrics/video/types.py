@@ -8,6 +8,7 @@ class VideoMetricType(str, Enum):
     MSE = "mse"
     SSIM = "ssim"
     PSNR = "psnr"
+    DREAMSIM = "dreamsim"
     IS = "is"
     REAL_IS = "real_is"
     FVMD = "fvmd"
@@ -17,6 +18,7 @@ class VideoMetricType(str, Enum):
 
 class VideoMetricModelType(str, Enum):
     LPIPS = "Lpips"
+    DREAMSIM = "DreamSim"
     INCEPTION_V3 = "InceptionV3"
     I3D = "I3D"
     PIPS = "PIPS"

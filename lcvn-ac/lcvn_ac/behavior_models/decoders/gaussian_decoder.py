@@ -69,9 +69,11 @@ class GaussianDecoder(ActionDecoder):
         # self.scale is automatically on the correct device
         actions = torch.tanh(z) * self.scale
         entropy = a_dist.entropy()
-        # Log probability with tanh squashing correction (standard SAC formula)
-        log_prob = a_dist.log_prob(z) - torch.log(1 - torch.tanh(z).pow(2) + 1e-6)
-        log_prob = log_prob.sum(dim=-1)  # (B,)
+        # Evaluate REINFORCE score-function log_prob at detached z so d(log_prob)/d(means)
+        # does not cancel under reparameterization and log_std is not biased downward.
+        z_det = z.detach()
+        log_prob_per_dim = a_dist.log_prob(z_det) - torch.log(1 - torch.tanh(z_det).pow(2) + 1e-6)
+        log_prob = log_prob_per_dim[..., :3].sum(dim=-1)  # (B,) exclude dt from REINFORCE
         return actions, entropy, log_prob
 
     def forward(  # type: ignore

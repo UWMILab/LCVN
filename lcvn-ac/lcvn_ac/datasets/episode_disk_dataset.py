@@ -1,5 +1,6 @@
 from itertools import chain
 import logging
+import math
 from pathlib import Path
 import pickle
 from typing import Any, Dict, List, Tuple
@@ -40,6 +41,7 @@ class EpisodeDiskDataset(BaseDataset):
         save_format: str = "npz",
         pretrain: bool = False,
         use_cached_data: bool = False,
+        sample_one_window_per_episode: bool = False,
         **kwargs: Any,
     ):
         super().__init__(*args, **kwargs)
@@ -53,6 +55,8 @@ class EpisodeDiskDataset(BaseDataset):
 
         self.pretrain = pretrain
         self.skip_frames = skip_frames
+        self.sample_one_window_per_episode = bool(sample_one_window_per_episode)
+        self._episode_lengths: List[int] = []
 
         self.load_info, self.lang_lookup, self.lang_ann = self._build_file_indices_lang(self.abs_datasets_dir)
 
@@ -67,6 +71,45 @@ class EpisodeDiskDataset(BaseDataset):
             Path to file.
         """
         return Path(f"{self.naming_pattern[0]}{file_idx:0{self.n_digits}d}{self.naming_pattern[1]}")
+
+    def _compute_episode_geom_feats(self, ep_start: int, ep_end: int) -> np.ndarray:
+        """Integrate scale-invariant 5D SE(2) ego geometry from ep_start to ep_end - 1."""
+        ep_len = max(ep_end - ep_start, 1)
+        geom = np.zeros((ep_len, 5), dtype=np.float32)
+        if ep_len <= 1:
+            return geom
+
+        if hasattr(self.features, "rel_actions"):
+            acts = np.asarray(self.features.rel_actions[ep_start : ep_end - 1], dtype=np.float64)
+        else:
+            acts = np.asarray(
+                [self.features[ep_start + s]["rel_actions"] for s in range(ep_len - 1)],
+                dtype=np.float64,
+            )
+
+        net_x = 0.0
+        net_y = 0.0
+        net_yaw = 0.0
+        cum_len = 0.0
+        cum_abs_yaw = 0.0
+        for step in range(ep_len - 1):
+            dx_e = float(acts[step, 0])
+            dy_e = float(acts[step, 1])
+            dyaw = float(acts[step, 2])
+            c = math.cos(net_yaw)
+            s = math.sin(net_yaw)
+            net_x += c * dx_e - s * dy_e
+            net_y += s * dx_e + c * dy_e
+            net_yaw += dyaw
+            cum_len += math.hypot(dx_e, dy_e)
+            cum_abs_yaw += abs(dyaw)
+            denom = cum_len + 1e-3
+            geom[step + 1, 0] = math.sin(net_yaw)
+            geom[step + 1, 1] = math.cos(net_yaw) - 1.0
+            geom[step + 1, 2] = net_x / denom
+            geom[step + 1, 3] = net_y / denom
+            geom[step + 1, 4] = min(max(cum_abs_yaw / math.pi, 0.0), 2.0)
+        return geom
 
     def _load_episode(self, idx: int, window_size: int) -> Dict[str, np.ndarray]:
         """
@@ -84,10 +127,25 @@ class EpisodeDiskDataset(BaseDataset):
         if start_idx < 0:
             # Defensive fix: if language index is 1-based causing start -1, clamp to 0
             start_idx = 0
-        
-        # Ensure we don't load past the episode boundary (valid_len)
-        load_len = min(valid_len, window_size)
+
+        if self.sample_one_window_per_episode and idx < len(self._episode_lengths):
+            ep_full_len = self._episode_lengths[idx]
+            if (not self.validation) and ep_full_len > window_size:
+                offset = int(np.random.randint(0, ep_full_len - window_size + 1))
+                start_idx += offset
+            load_len = min(ep_full_len, window_size)
+        else:
+            # Ensure we don't load past the episode boundary (valid_len)
+            load_len = min(valid_len, window_size)
         end_idx = start_idx + load_len
+        real_len = end_idx - start_idx
+
+        if hasattr(self, "lang_lookup") and hasattr(self, "ep_start_end_ids") and idx < len(self.lang_lookup):
+            ep_start, ep_end = self.ep_start_end_ids[self.lang_lookup[idx]]
+            ep_start, ep_end = int(ep_start), int(ep_end)
+        else:
+            ep_start, ep_end = int(start_idx), int(end_idx)
+        ep_len = max(ep_end - ep_start, 1)
 
         # Log raw data loading (only when trajectory logging is active)
         traj_logger = TrajectoryLogger()
@@ -111,6 +169,7 @@ class EpisodeDiskDataset(BaseDataset):
         episodes = [self.features[file_idx] for file_idx in range(start_idx, end_idx)]
         
         # Pad with the last frame if the loaded sequence is shorter than window_size
+        pad_len = 0
         if len(episodes) < window_size:
             pad_len = window_size - len(episodes)
             if episodes:
@@ -181,6 +240,36 @@ class EpisodeDiskDataset(BaseDataset):
                 values.append(ep[key])
             episode[key] = np.stack(values)
 
+        ep_geom = self._compute_episode_geom_feats(ep_start, ep_end)
+        win_start_rel = max(start_idx - ep_start, 0)
+        win_end_rel = win_start_rel + real_len
+
+        valid_mask = np.ones((real_len,), dtype=bool)
+        is_terminal = np.array(
+            [file_idx == (ep_end - 1) for file_idx in range(start_idx, end_idx)],
+            dtype=bool,
+        )
+        ep_step = np.array(
+            [file_idx - ep_start for file_idx in range(start_idx, end_idx)],
+            dtype=np.int64,
+        )
+        geom_feats = ep_geom[win_start_rel:win_end_rel].astype(np.float32, copy=False)
+
+        if pad_len > 0:
+            valid_mask = np.concatenate([valid_mask, np.zeros((pad_len,), dtype=bool)], axis=0)
+            is_terminal = np.concatenate([is_terminal, np.zeros((pad_len,), dtype=bool)], axis=0)
+            ep_step = np.concatenate([ep_step, np.zeros((pad_len,), dtype=np.int64)], axis=0)
+            geom_feats = np.concatenate([geom_feats, np.zeros((pad_len, 5), dtype=np.float32)], axis=0)
+
+        episode["valid_mask"] = valid_mask
+        episode["is_terminal"] = is_terminal
+        episode["ep_step"] = ep_step
+        episode["geom_feats"] = geom_feats
+        episode["ep_len"] = np.int64(ep_len)
+        episode["ep_start_vae_latent"] = np.array(self.features[ep_start]["vae_latent"], dtype=np.float32, copy=True)
+        episode["ep_terminal_vae_latent"] = np.array(self.features[ep_end - 1]["vae_latent"], dtype=np.float32, copy=True)
+        episode["ep_terminal_geom"] = ep_geom[ep_len - 1].astype(np.float32, copy=True)
+
         if self.with_lang:
             sub_ep_lang_idx = self.lang_lookup[idx]
             # Use the corresponding embedding vector directly; current emb shape is (N, D), no need to index [0]
@@ -241,10 +330,21 @@ class EpisodeDiskDataset(BaseDataset):
 
         # Build load_info: (start_frame 0-based, length_to_load)
         # Ensure each window has at least min_window_size to avoid 1-length windows being padded to max_window_size
+        self._episode_lengths = []
         for i, (ep_start, ep_end) in enumerate(normalized_pairs):
             # Language index start is 0-based; end is typically next start (exclusive), so use end-1 as inclusive last frame
             start_conv = ep_start
             end_conv = ep_end - 1 if ep_end > 0 else ep_end
+
+            if self.sample_one_window_per_episode:
+                ep_len = end_conv - start_conv + 1
+                if ep_len < self.min_window_size:
+                    continue
+                size_to_load = min(self.max_window_size, ep_len)
+                load_info.append((start_conv, size_to_load))
+                lang_lookup.append(i)
+                self._episode_lengths.append(ep_len)
+                continue
 
             # Compute valid start range such that [start_idx, end_conv] length >= min_window_size
             last_valid_start = end_conv - self.min_window_size + 1

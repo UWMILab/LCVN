@@ -26,12 +26,13 @@ from scripts.action_utils import (
     calculate_action_delta,
     action_to_text,
     get_dataset_ranges_by_path,
+    world_to_ego_delta,
 )
 
 
 class NavigationConfig(datasets.BuilderConfig):
-    def __init__(self, tasks, modes, data_dir, val_split="val_seen", **kwargs):
-        super(NavigationConfig, self).__init__(**kwargs)
+    def __init__(self, tasks, modes, data_dir, val_split="val_seen", version="2.0.0", **kwargs):
+        super(NavigationConfig, self).__init__(version=version, **kwargs)
         self.tasks = tasks
         self.modes = modes
         self.data_dir = data_dir
@@ -43,8 +44,8 @@ class NavigationDataset(datasets.GeneratorBasedBuilder):
     BUILDER_CONFIGS = [
         NavigationConfig(
             name="processed_navigation",
-            version="1.0.0",
-            description="Refactored navigation dataset.",
+            version="2.0.0",
+            description="Refactored navigation dataset (ego frame, k=2 context).",
             tasks=["navigation_simulation"],
             modes=["instruction_navigation", "task_level_evaluation"],
             data_dir="go_stanford",
@@ -186,26 +187,28 @@ class NavigationDataset(datasets.GeneratorBasedBuilder):
             return None
 
     def _prepare_actions(self, pkl_data, states_xy_yaw):
-        delta_action_key = "delta"
-        delta_actions = pkl_data.get(delta_action_key)
+        delta_actions = pkl_data.get("delta")
+        num_transitions = max(0, len(states_xy_yaw) - 1)
         if delta_actions is not None:
             delta_actions = np.array(delta_actions, dtype=np.float64)
             if delta_actions.ndim == 1:
-                delta_actions = delta_actions.reshape(-1, 3)
-            else:
-                delta_actions = delta_actions.copy()
-            if delta_actions.shape[0] > 0:
-                delta_actions[:, 2] = np.arctan2(
-                    np.sin(delta_actions[:, 2]), np.cos(delta_actions[:, 2])
+                delta_actions = (
+                    delta_actions.reshape(-1, 3)
+                    if delta_actions.size > 0
+                    else np.zeros((0, 3), dtype=np.float64)
                 )
-            return ["input_img"] + delta_actions.tolist()
+            ego_actions = [
+                world_to_ego_delta(delta_actions[k], states_xy_yaw[k][2])
+                for k in range(min(num_transitions, delta_actions.shape[0]))
+            ]
+            for k in range(len(ego_actions), num_transitions):
+                ego_actions.append(calculate_action_delta(states_xy_yaw[k], states_xy_yaw[k + 1]))
+            return ego_actions
 
-        numeric_actions = [
-            calculate_action_delta(states_xy_yaw[i], states_xy_yaw[i + 1])
-            for i in range(len(states_xy_yaw) - 1)
+        return [
+            calculate_action_delta(states_xy_yaw[k], states_xy_yaw[k + 1])
+            for k in range(num_transitions)
         ]
-        numeric_actions.append([0.0, 0.0, 0.0])
-        return ["input_img"] + numeric_actions
 
     def _get_dataset_ranges(self, image_path):
         """Determine the dataset ranges based on the image path."""
@@ -215,51 +218,49 @@ class NavigationDataset(datasets.GeneratorBasedBuilder):
         self, k, len_seq, all_image_paths, actions, states_xy_yaw, ranges, instruction_str
     ):
         start_path = all_image_paths[0]
+        prev_path = all_image_paths[max(0, k - 1)]
         current_path = all_image_paths[k]
         next_path = all_image_paths[k + 1] if k + 1 < len_seq else all_image_paths[k]
 
-        start_pose = states_xy_yaw[0]
-        start_pose_str = (
-            f"Starting Point Coordinate: x={start_pose[0]:.3f}, y={start_pose[1]:.3f}, yaw={start_pose[2]:.3f}\n"
-        )
+        current_action = [0.0, 0.0, 0.0] if k == 0 else actions[k - 1]
+        current_action_str = action_to_text(current_action)
 
-        current_action_text = action_to_text(actions[k + 1]) if k < len_seq - 1 else "Stop"
+        next_action = actions[k] if k < len_seq - 1 else [0.0, 0.0, 0.0]
+        next_action_text = action_to_text(next_action) if k < len_seq - 1 else "Stop"
 
         input_text = build_instruction_prompt(
-            start_pose_str, ranges['dxy'], ranges['dyaw'], instruction_str
+            instruction_str=instruction_str,
+            current_action_str=current_action_str,
+            dxy_range=tuple(ranges["dxy"]),
+            dyaw_range=tuple(ranges["dyaw"]),
         )
 
         return {
             "input_text": input_text,
-            "input_imgs": [start_path, current_path],
-            "input_img_paths": [start_path, current_path],
-            "gt_next_action": current_action_text,
-            "label_text": f"{current_action_text} <image>",
+            "input_imgs": [start_path, prev_path, current_path],
+            "input_img_paths": [start_path, prev_path, current_path],
+            "gt_next_action": next_action_text,
+            "label_text": f"{next_action_text} <image>",
             "label_imgs": [next_path],
             "label_img_paths": [next_path],
             "train_task": "instruction_navigation",
             "coords": states_xy_yaw[: k + 1],
-            "action_vector": actions[k + 1] if k < len_seq - 1 else [0.0, 0.0, 0.0],
+            "action_vector": next_action,
             "instruction": instruction_str or "",
         }
 
     def _prepare_task_level_sample(
-        self, len_seq, all_image_paths, actions, states_xy_yaw, ranges, instruction_str
+        self, len_seq, all_image_paths, actions, states_xy_yaw, instruction_str
     ):
-        start_pose = states_xy_yaw[0]
-        start_pose_str = (
-            f"Starting Point Coordinate: x={start_pose[0]:.3f}, y={start_pose[1]:.3f}, yaw={start_pose[2]:.3f}\n"
-        )
         input_text = (
             "Task: Full Navigation Task\n"
-            "Description: Navigate from the start observation to the goal observation. "
-            "Start Observation: <image>\nGoal Observation: <image>\n"
-            f"{start_pose_str}"
+            "Description: Navigate by following the natural language instruction from the start observation. "
+            "Start Observation: <image>\n"
         )
         return {
             "input_text": input_text,
-            "input_imgs": [all_image_paths[0], all_image_paths[len_seq - 1]],
-            "input_img_paths": [all_image_paths[0], all_image_paths[len_seq - 1]],
+            "input_imgs": [all_image_paths[0]],
+            "input_img_paths": [all_image_paths[0]],
             "gt_next_action": "",
             "label_text": "",
             "label_imgs": [all_image_paths[len_seq - 1]],
@@ -288,7 +289,6 @@ class NavigationDataset(datasets.GeneratorBasedBuilder):
                     traj_data["image_paths"],
                     actions,
                     traj_data["states_xy_yaw"],
-                    trajectory_ranges,
                     traj_data["instruction_str"],
                 )
                 sample.update({'task': self.config.tasks[0], 'idx': global_idx})

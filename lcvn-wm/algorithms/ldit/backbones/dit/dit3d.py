@@ -62,6 +62,7 @@ class DiT3D(BaseBackbone):
             use_gradient_checkpointing=cfg.use_gradient_checkpointing,
             use_language=getattr(cfg, 'use_language', False),
             language_layers=getattr(cfg, 'language_layers', None),
+            ca_gate_init=float(getattr(cfg, 'ca_gate_init', 1.0)),
         )
         self.initialize_weights()
 

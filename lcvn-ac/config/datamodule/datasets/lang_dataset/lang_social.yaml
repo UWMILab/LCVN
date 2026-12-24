@@ -9,6 +9,7 @@ obs_space: ${datamodule.observation_space}
 skip_frames: 10
 pad: true
 for_wm: false
-lang_folder: "lang_paraphrase-MiniLM-L3-v2"
+lang_folder: ""
 aux_lang_loss_window: 1
 num_workers: ${datamodule.num_workers}
+sample_one_window_per_episode: false

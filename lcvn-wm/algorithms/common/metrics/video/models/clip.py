@@ -6,13 +6,14 @@ from torchvision.transforms import (
     Lambda,
     InterpolationMode,
 )
-import clip
 from algorithms.common.metrics.video.utils import videos_as_images
 
 
 class CLIP(nn.Module):
     def __init__(self, name: str):
         super().__init__()
+        import clip
+
         self.model = clip.load(name, device="cpu")[0]
         self.transform = Compose(
             [

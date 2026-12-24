@@ -182,11 +182,17 @@ def get_state_info_dict(
     if proprio_state is not None and hasattr(proprio_state, "n_state_obs"):
         n_state_obs = int(proprio_state.n_state_obs)
 
-    # Robot observations (fallback to zeros if missing)
+    # Robot observations (fallback to zeros if missing, preserving cached yaw at index 3)
     if "robot_obs" in episode:
         info["state_info"]["robot_obs"] = torch.from_numpy(episode["robot_obs"])  # type: ignore
     else:
-        info["state_info"]["robot_obs"] = torch.zeros((T, n_state_obs), dtype=torch.float32)
+        robot_obs = torch.zeros((T, n_state_obs), dtype=torch.float32)
+        if "yaw" in episode and n_state_obs > 3:
+            yaw_arr = np.asarray(episode["yaw"], dtype=np.float32).reshape(-1)
+            n_fill = min(T, int(yaw_arr.shape[0]))
+            if n_fill > 0:
+                robot_obs[:n_fill, 3] = torch.from_numpy(yaw_arr[:n_fill].copy())
+        info["state_info"]["robot_obs"] = robot_obs
 
     # Optional pre_robot_obs for WM
     if for_wm:

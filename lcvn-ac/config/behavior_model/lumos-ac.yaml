@@ -3,7 +3,6 @@ defaults:
   - plan_proposal: default
   - plan_recognition: transformers
   - distribution: continuous
-  - visual_goal: default
   - language_goal: default
   - action_decoder: gaussian
   - critic: default
@@ -14,19 +13,46 @@ defaults:
 
 _target_: lcvn_ac.behavior_models.lumos.LUMOS
 _recursive_: false
-seq_len: ${datamodule.datasets.vision_dataset.max_window_size}
+seq_len: ${datamodule.seq_len}
 name: lumos-ac
 replan_freq: 30
 use_clip_auxiliary_loss: true
 use_bc_loss: true
-gripper_control: false
+use_plan: true
+kl_warmup_epochs: 5
+kl_free_bits: 0.05
+prior_anchor_beta: 0.001
 temperature: 1.0
+
+stop_head:
+  _target_: lcvn_ac.behavior_models.decoders.stop_head.StopHead
+  lang_dim: ${behavior_model.language_goal.in_features}
+  feature_dim: 64
+  geom_dim: 5
+  step_dropout_p: 0.25
+  vis_dropout_p: 0.35
+  head_dropout_p: 0.3
+  lang_dropout_p: 0.2
+  label_smoothing: 0.05
+  use_step_feature: true
+  prog_loss_weight: 0.25
+  max_steps: 64.0
+  init_stop_bias: -1.45
+
+stop_optimizer:
+  _target_: torch.optim.AdamW
+  lr: 2e-4
+  weight_decay: 0.05
 
 lcvn_worldmodel:
   enabled: true
-  dfot_checkpoint_path: ${oc.env:DFOT_WEIGHTS_PT,${oc.env:DFOT_CKPT,${oc.env:PWD}/lcvn/weights/dfot/dfot_last_2025-11-19.ckpt}}
-  dfot_vae_checkpoint_path: ${oc.env:DFOT_VAE_CKPT,${oc.env:PWD}/lcvn/weights/vae/vae_epoch3_step50000.ckpt}
+  dfot_checkpoint_path: ${oc.env:DFOT_WEIGHTS_PT,${oc.env:DFOT_CKPT,../outputs/social_dit_xl_lang.ckpt}}
+  dfot_vae_checkpoint_path: ${oc.env:DFOT_VAE_CKPT,../outputs/vae.ckpt}
 
 # Diffusion sampling steps
 nwm_diffusion_steps: 6
 predict_diffusion_steps: 10
+dfot_warm_start_mode: "none"
+use_encoded_obs_for_ac: true
+action_frame: "ego"
+reward_mode: "latent_sim"

@@ -1,13 +1,14 @@
 defaults:
   - setup
-  - callbacks: ag_default
-  - datamodule: lcvn
-  - behavior_model: lumos-ac
-  - trainer: ag_default
-  - logger: none  # disable logger to avoid permission issues
+  - /behavior_model: lumos-ac
+  - /datamodule: lcvn
+  - /trainer: ag_default
+  - /callbacks: ag_default
+  - /logger: none  # disable logger to avoid permission issues
   - _self_
 
   - override behavior_model/distribution: continuous
+  - override datamodule/datasets: lang_only_social
   - override hydra/job_logging: default
   - override hydra/hydra_logging: default
 
@@ -15,62 +16,71 @@ script: agent
 
 # DFoT training config
 behavior_model:
+  seq_len: ${datamodule.seq_len}
   lcvn_worldmodel:
     enabled: true
-    # Default to provided weight paths (override via env/CLI as needed)
-    dfot_checkpoint_path: ../outputs/social_dit_xl.ckpt
+    # Language-conditioned 7L World Model + custom ImageVAE
+    dfot_checkpoint_path: ../outputs/social_dit_xl_lang.ckpt
+    dfot_config_path: null
     dfot_vae_checkpoint_path: ../outputs/vae.ckpt
-  # DFoT pure inference mode (enable NWM in lumos.yaml if needed)
-  # Diffusion sampling steps (for paths requiring diffusion; adjust as needed)
-  # horizon: 15
-  nwm_diffusion_steps: 50
-  predict_diffusion_steps: 50
+  nwm_diffusion_steps: 6
+  predict_diffusion_steps: 6
+  dfot_warm_start_mode: none
+  use_encoded_obs_for_ac: true
+  action_frame: ego
+  use_plan: true
+  use_clip_auxiliary_loss: true
+  reward_mode: "latent_sim"
+  action_decoder:
+    action_scale: [1.0, 0.5, 0.6, 0.5]
+    log_std_min: -2.5
+    log_std_max: 0.5
+  loss:
+    grad_clip: 1.0
+    actor_alpha: 1.0
+    eta: 0.002
+    bc_alpha: 0.2
+    kl_beta: 0.01
   # GT rollout pre-training: use real next states instead of DFoT for the first N epochs.
-  # After gt_rollout_epochs, automatically switch to DFoT-based RL.
-  # Set to 0 to disable (pure DFoT from epoch 0).
-  gt_rollout_epochs: 20
+  gt_rollout_epochs: 10
+  # After switching to WM rollout, warm up critic/target_critic for N steps before unfreezing actor.
+  critic_warmup_steps: 300
 
 # Trainer config
 trainer:
-  max_epochs: 100
+  max_epochs: 50
   max_steps: -1
   limit_train_batches: 1.0
   limit_val_batches: 0        # disable validation
   check_val_every_n_epoch: 0  # no epoch validation
   log_every_n_steps: 20
-  # precision: 16
   precision: "bf16"
   enable_progress_bar: true
   num_sanity_val_steps: 0     # disable initial sanity validation
   devices: 4                  # use 4 GPUs
   strategy: ddp
 
-
 # Datamodule config
 datamodule:
-  batch_size: 16 # 16 for stable training and resource control
-  num_workers: 8  # 8 workers per GPU; reduce to 4 if CPU constrained
-  pin_memory: false  # keep false to match DataLoader code and avoid confusion
-  root_data_dir: ${oc.env:PWD}/../lcvn-wm/data/lcvn
+  batch_size: 16
+  num_workers: 8
+  pin_memory: false
+  root_data_dir: ../lcvn-wm/data/lcvn
+  datasets:
+    lang_dataset:
+      sample_one_window_per_episode: true
 
-# Callbacks (disable metric-based saving; keep last)
+# Callbacks (save every epoch under exp_dir on /data for periodic offline eval)
 callbacks:
   checkpoint:
     monitor: null
-    mode: "min"
+    mode: "max"
     save_top_k: -1
     save_last: true
     every_n_epochs: 1
     filename: 'epoch={epoch}'
     every_n_train_steps: null
     save_on_train_epoch_end: true
-
-# # Logging config
-# logger:
-#   wandb:
-#     project: "lcvn-ac_dfot_training"
-#     name: "dfot_experiment_${now:%Y%m%d_%H%M%S}"
-#     tags: ["dfot", "lcvn-ac", "training"]
 
 # Hydra config
 hydra:

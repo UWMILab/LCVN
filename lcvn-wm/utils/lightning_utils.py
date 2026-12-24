@@ -86,10 +86,16 @@ class EMA(Callback):
                     cyan("WARNING: this pl_module is incompatible with EMA callback"),
                     "You will be validating with the original weights, not the EMA weights.",
                 )
+            else:
+                rank_zero_print(
+                    cyan("[EMA]"),
+                    f"EMA validation/testing enabled for stage={stage} (decay={self.decay}).",
+                )
             pl_module.should_validate_ema_weights = True
 
     def on_validation_start(self, trainer: Trainer, pl_module: LightningModule) -> None:
         if self._should_validate_ema_weights(trainer):
+            rank_zero_print(cyan("[EMA]"), "Swapping in EMA weights for validation.")
             self.swap_model_weights(trainer)
 
     def on_validation_end(self, trainer: Trainer, pl_module: LightningModule) -> None:
@@ -98,6 +104,7 @@ class EMA(Callback):
 
     def on_test_start(self, trainer: Trainer, pl_module: LightningModule) -> None:
         if self._should_validate_ema_weights(trainer):
+            rank_zero_print(cyan("[EMA]"), "Swapping in EMA weights for testing.")
             self.swap_model_weights(trainer)
 
     def on_test_end(self, trainer: Trainer, pl_module: LightningModule) -> None:
@@ -285,6 +292,11 @@ class EMAOptimizer(torch.optim.Optimizer):
         if self.stream is not None:
             self.stream.wait_stream(torch.cuda.current_stream())
 
+        # Dynamic EMA decay warmup: flushes step-0 random init quickly (important for warm-start new heads)
+        effective_decay = min(
+            self.decay, (1.0 + self.current_step) / (10.0 + self.current_step)
+        )
+
         with torch.cuda.stream(self.stream):
             current_model_state = tuple(
                 param.data.to(self.device, non_blocking=True)
@@ -292,7 +304,7 @@ class EMAOptimizer(torch.optim.Optimizer):
             )
 
             if self.device.type == "cuda":
-                ema_update(self.ema_params, current_model_state, self.decay)
+                ema_update(self.ema_params, current_model_state, effective_decay)
 
         if self.device.type == "cpu":
             self.thread = threading.Thread(
@@ -300,7 +312,7 @@ class EMAOptimizer(torch.optim.Optimizer):
                 args=(
                     self.ema_params,
                     current_model_state,
-                    self.decay,
+                    effective_decay,
                     self.stream,
                 ),
             )

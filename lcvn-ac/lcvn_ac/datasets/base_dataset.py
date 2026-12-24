@@ -297,7 +297,6 @@ class BaseDataset(Dataset):
             seq_lang = process_language(episode, self.transforms, self.with_lang)
             info = self._add_language_info(info, idx, window_size)
             seq_discrete = {"discrete_action": torch.from_numpy(episode["discrete_action"])}
-            ####
             seq_lang_raw = {"lang_raw": ""}
             if self.with_lang and "language_raw" in episode:
                 seq_lang_raw["lang_raw"] = episode["language_raw"]
@@ -310,6 +309,22 @@ class BaseDataset(Dataset):
                 **seq_lang_raw,
                 **seq_discrete,
             }  # type:ignore
+            if "valid_mask" in episode:
+                seq_dict["valid_mask"] = torch.from_numpy(episode["valid_mask"]).bool()
+            if "is_terminal" in episode:
+                seq_dict["is_terminal"] = torch.from_numpy(episode["is_terminal"]).bool()
+            if "ep_step" in episode:
+                seq_dict["ep_step"] = torch.from_numpy(episode["ep_step"]).long()
+            if "geom_feats" in episode:
+                seq_dict["geom_feats"] = torch.from_numpy(episode["geom_feats"]).float()
+            if "ep_len" in episode:
+                seq_dict["ep_len"] = torch.tensor(int(episode["ep_len"]), dtype=torch.long)
+            if "ep_start_vae_latent" in episode:
+                seq_dict["ep_start_vae_latent"] = torch.from_numpy(episode["ep_start_vae_latent"]).float()
+            if "ep_terminal_vae_latent" in episode:
+                seq_dict["ep_terminal_vae_latent"] = torch.from_numpy(episode["ep_terminal_vae_latent"]).float()
+            if "ep_terminal_geom" in episode:
+                seq_dict["ep_terminal_geom"] = torch.from_numpy(episode["ep_terminal_geom"]).float()
 
         seq_dict["idx"] = idx  # type:ignore
 
@@ -441,8 +456,24 @@ class BaseDataset(Dataset):
         seq.update({"discrete_action": self._pad_with_repetition(seq["discrete_action"], pad_size)})
         seq.update({"reset": self._pad_with_repetition(seq["reset"], pad_size)})
         seq.update({"rel_actions": self._pad_with_repetition(seq["rel_actions"], pad_size)})
-        
+
         seq.update({"state_info": {k: self._pad_with_repetition(v, pad_size) for k, v in seq["state_info"].items()}})
+        if "valid_mask" in seq:
+            seq["valid_mask"] = torch.cat(
+                [seq["valid_mask"], torch.zeros(pad_size, dtype=torch.bool)], dim=0
+            )
+        if "is_terminal" in seq:
+            seq["is_terminal"] = torch.cat(
+                [seq["is_terminal"], torch.zeros(pad_size, dtype=torch.bool)], dim=0
+            )
+        if "ep_step" in seq:
+            seq["ep_step"] = torch.cat(
+                [seq["ep_step"], torch.zeros(pad_size, dtype=torch.long)], dim=0
+            )
+        if "geom_feats" in seq:
+            seq["geom_feats"] = torch.cat(
+                [seq["geom_feats"], torch.zeros((pad_size, seq["geom_feats"].shape[-1]), dtype=torch.float32)], dim=0
+            )
         return seq
 
     @staticmethod
