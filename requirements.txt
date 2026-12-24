@@ -12,6 +12,7 @@ diffusers==0.36.0
 transformers==4.57.6
 pytorch-lightning==1.8.6
 lightning-lite==1.8.6
+lightning>=2.0.0  # required by lcvn-wm (coexists with pytorch-lightning==1.8.6 used by lcvn-ac)
 timm>=1.0.0
 
 # Computer Vision
