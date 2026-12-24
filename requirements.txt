@@ -12,7 +12,7 @@ diffusers==0.36.0
 transformers==4.57.6
 pytorch-lightning==1.8.6
 lightning-lite==1.8.6
-lightning>=2.0.0  # required by lcvn-wm (coexists with pytorch-lightning==1.8.6 used by lcvn-ac)
+lightning>=2.0.0,<3.0  # required by lcvn-wm (coexists with pytorch-lightning==1.8.6 used by lcvn-ac)
 timm>=1.0.0
 
 # Computer Vision
@@ -62,7 +62,7 @@ lpips>=0.1.4
 torch-fidelity>=0.3.0
 dreamsim==0.2.1
 open-clip-torch==2.29.0
-peft>=0.17.0  # required by diffusers==0.36.0
+peft>=0.17.0,<1.0  # required by diffusers==0.36.0
 tiktoken
 evo==1.31.1
 
