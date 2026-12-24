@@ -61,12 +61,12 @@ def get_dataset_ranges_by_path(image_path):
 
 
 # ===================================================================
-# 2. Action Calculation & Coordinate Transform Utilities (Track 1 SE(2))
+# 2. Action Calculation & Coordinate Transform Utilities (SE(2))
 # ===================================================================
 def world_to_ego_delta(delta_world, yaw: float):
-    """Convert world-frame [dX, dY, dyaw] to Track 1 ego-frame [dx, dy, dyaw].
+    """Convert world-frame [dX, dY, dyaw] to ego-frame [dx, dy, dyaw].
 
-    Track 1 SE(2) convention:
+    SE(2) convention:
       +dx: forward along current heading `yaw`
       +dy: lateral left (+90 deg CCW)
       +dyaw: counter-clockwise heading change wrapped to [-pi, pi]
@@ -82,7 +82,7 @@ def world_to_ego_delta(delta_world, yaw: float):
 
 
 def ego_to_world_delta(delta_ego, yaw: float):
-    """Convert Track 1 ego-frame [dx, dy, dyaw] at heading `yaw` to world-frame [dX, dY, dyaw]."""
+    """Convert ego-frame [dx, dy, dyaw] at heading `yaw` to world-frame [dX, dY, dyaw]."""
     dx_ego = float(delta_ego[0])
     dy_ego = float(delta_ego[1])
     dyaw = wrap_angle_rad(float(delta_ego[2]))
@@ -94,7 +94,7 @@ def ego_to_world_delta(delta_ego, yaw: float):
 
 
 def calculate_action_delta(current_pos_yaw, next_pos_yaw):
-    """Calculates the Track 1 SE(2) ego-frame [dx, dy, dyaw] action vector between two world poses."""
+    """Calculates the SE(2) ego-frame [dx, dy, dyaw] action vector between two world poses."""
     delta_x_world = float(next_pos_yaw[0]) - float(current_pos_yaw[0])
     delta_y_world = float(next_pos_yaw[1]) - float(current_pos_yaw[1])
     delta_yaw = wrap_angle_rad(float(next_pos_yaw[2]) - float(current_pos_yaw[2]))

@@ -252,13 +252,9 @@ Before training, verify `config/train_dfot.yaml` has the correct checkpoint path
 
 ### Pretrained Checkpoints
 
-We prepare [`lcvn_ac_lang.ckpt`](https://huggingface.co/fly1113/LCVN_Model/blob/main/lcvn_ac_lang.ckpt) at [Hugging Face](https://huggingface.co/fly1113/LCVN_Model/tree/main), you can download and place it at `../outputs/lcvn_ac_lang.ckpt`. We optimized the training speed of LCVN-WM and LCVN-AC, so some metrics may differ slightly from the paper.
+We optimized the training speed of LCVN-WM and LCVN-AC, so some metrics may differ slightly from the paper.
 
-```bash
-wget -c -P ../outputs https://huggingface.co/fly1113/LCVN_Model/resolve/main/lcvn_ac_lang.ckpt
-```
-
-Or you can train from scratch on 4× A100 80GB GPUs with the following command:
+You can train from scratch with the following command:
 
 ### Train
 

@@ -152,7 +152,7 @@ def build_cache(
     Build LCVN-AC split cache from metadata/{split}.pt, latents/{split}, and traj_data.pkl:
     - Converts bfloat16 latents to float32 safely
     - Wraps yaw and dyaw via atan2(sin, cos) to [-pi, pi]
-    - Computes Track 1 SE(2) ego-frame [dx_ego, dy_ego, dyaw, dt] (or world-frame) actions
+    - Computes SE(2) ego-frame [dx_ego, dy_ego, dyaw, dt] (or world-frame) actions
     - Encodes all instructions (including empty strings '') via CLIP-L/14 .pooler_output (768D)
     - In --reuse-from: validates existing auto_lang_ann.npy dim == lang_dim; rebuilds it on mismatch
     """

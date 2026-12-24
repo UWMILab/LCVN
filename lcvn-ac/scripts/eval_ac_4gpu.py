@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Launch multi-GPU parallel sharded eval_ac.py and aggregate exact global Track 1 metrics.
+Launch multi-GPU parallel sharded eval_ac.py and aggregate global evaluation metrics.
 """
 
 import argparse
@@ -16,11 +16,11 @@ _AC_ROOT = Path(__file__).resolve().parents[1]
 if str(_AC_ROOT) not in sys.path:
     sys.path.insert(0, str(_AC_ROOT))
 
-from scripts.eval_ac import summarize_per_episode_results, to_track1_split
+from scripts.eval_ac import summarize_per_episode_results, to_eval_split
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Multi-GPU parallel sharded Track 1 evaluation")
+    parser = argparse.ArgumentParser(description="Multi-GPU parallel sharded evaluation")
     parser.add_argument("--ckpt", type=str, default=None)
     parser.add_argument("--split", type=str, default="validation_seen", choices=["validation_seen", "validation_unseen"])
     parser.add_argument("--data-root", type=str, default="../lcvn-wm/data/lcvn")
@@ -165,7 +165,7 @@ def main():
         sub_p.write_text(
             json.dumps(
                 {
-                    "split": to_track1_split(args.split),
+                    "split": to_eval_split(args.split),
                     "episodes": [rec for _, rec in submission_pairs],
                 }
             )

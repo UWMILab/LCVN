@@ -38,12 +38,14 @@ from scripts.action_utils import generate_bin_tokens, extract_bin_values, get_da
 from scripts.prompt_builder import build_instruction_prompt
 from scripts.metrics import (
     ImageMetricsCalculator,
+    SR_MIN_RADIUS,
+    absolute_trajectory_error,
     composite_score,
     coords_to_evo_traj,
     eval_ate_rpe,
     full_route_fidelity,
-    get_sr_min_radius,
     heading_and_turn_fidelity,
+    relative_pose_error,
     success_rate,
 )
 
@@ -1143,7 +1145,7 @@ class CustomizeSeq2SeqTrainer(Seq2SeqTrainer):
                 dx_w, dy_w, dyaw_w = ego_to_world_delta([dx, dy, dyaw], current_pose[2])
                 current_pose[0] += dx_w
                 current_pose[1] += dy_w
-                # Accumulate heading without wrapping to [-pi, pi) per Track 1 specification
+                # Accumulate heading without wrapping to [-pi, pi) to avoid boundary artifacts
                 current_pose[2] += dyaw_w
                 predicted_coords.append(list(current_pose))
                 all_ego_actions.append([float(dx), float(dy), float(dyaw)])
@@ -1170,11 +1172,10 @@ class CustomizeSeq2SeqTrainer(Seq2SeqTrainer):
             current_observation = self._sanitize_generated_image(new_obs_img)
             prev_action = [float(dx), float(dy), float(dyaw)]
 
-        # --- 5. Evaluation Metrics (evo ATE/RPE + Track 1 FRF/HTF/SR) ---
+        # --- 5. Evaluation Metrics (evo ATE/RPE + WorldNav metrics) ---
         pred_coords_arr = np.array(predicted_coords, dtype=np.float64)
-        split_hint = getattr(self, "val_split", None) or raw_item["input_img_paths"][0]
-        sr_min_radius = get_sr_min_radius(split_hint)
-        score, frf, htf, rpe, rpe_trans, rpe_rot, sr, always_stop_sr, ate = (
+        sr_min_radius = SR_MIN_RADIUS
+        ate, rpe_trans, rpe_rot, worldnav_ate, worldnav_rpe, frf, htf, worldnav_sr, score = (
             float("nan"),
             float("nan"),
             float("nan"),
@@ -1185,8 +1186,6 @@ class CustomizeSeq2SeqTrainer(Seq2SeqTrainer):
             float("nan"),
             float("nan"),
         )
-        gt_len = max(len(gt_coords_arr) - 1, 0)
-        pred_len = max(len(pred_coords_arr) - 1, 0)
         if len(gt_coords_arr) >= 2 and len(pred_coords_arr) >= 1:
             try:
                 pred_xy = [(float(p[0]), float(p[1])) for p in pred_coords_arr]
@@ -1200,16 +1199,15 @@ class CustomizeSeq2SeqTrainer(Seq2SeqTrainer):
                             coords_to_evo_traj(gt_coords_arr),
                             coords_to_evo_traj(pred_coords_arr),
                         )
-                        rpe = rpe_trans
                     except Exception as e:
                         if self.is_world_process_zero():
                             print(f"Warning: evo ATE/RPE calculation failed for {traj_dirname} with error: {e}")
+                worldnav_ate = float(absolute_trajectory_error(pred_xy, ref_xy))
+                worldnav_rpe = float(relative_pose_error(pred_xy, ref_xy))
                 frf = float(full_route_fidelity(pred_xy, ref_xy))
                 htf = float(heading_and_turn_fidelity(pred_xy, pred_yaw, ref_xy, ref_yaw))
-                sr = float(success_rate(pred_xy, ref_xy[-1], avg_step_val, min_radius=sr_min_radius))
-                always_stop_sr = float(success_rate([ref_xy[0]], ref_xy[-1], avg_step_val, min_radius=sr_min_radius))
-                if np.isfinite(ate) and np.isfinite(rpe):
-                    score = float(composite_score(sr, ate, rpe, frf, htf))
+                worldnav_sr = float(success_rate(pred_xy, ref_xy[-1], avg_step_val, min_radius=sr_min_radius))
+                score = float(composite_score(worldnav_sr, worldnav_ate, worldnav_rpe, frf, htf))
             except Exception as e:
                 if self.is_world_process_zero():
                     print(f"Warning: Metric calculation failed for {traj_dirname} with error: {e}")
@@ -1218,26 +1216,21 @@ class CustomizeSeq2SeqTrainer(Seq2SeqTrainer):
             print(
                 f"--- Trajectory {traj_dirname} finished. "
                 f"Score: {score:.2f}, FRF: {frf:.4f}, HTF: {htf:.4f}, "
-                f"RPE: {rpe:.4f}, RPE_rot: {rpe_rot:.4f}, SR: {sr:.2f}, ATE: {ate:.4f} "
-                f"(pred_len={pred_len}, gt_len={gt_len}) ---"
+                f"WorldNav_SR: {worldnav_sr:.2f}, WorldNav_ATE: {worldnav_ate:.4f}, WorldNav_RPE: {worldnav_rpe:.4f}, "
+                f"ATE: {ate:.4f}, RPE_trans: {rpe_trans:.4f}, RPE_rot: {rpe_rot:.4f} ---"
             )
 
         final_eval_record = {
             "trajectory_id": traj_dirname,
-            "ate_rpe_backend": "evo",
-            "score": score,
-            "frf": frf,
-            "htf": htf,
-            "rpe": rpe,
+            "ate": ate,
             "rpe_trans": rpe_trans,
             "rpe_rot": rpe_rot,
-            "sr": sr,
-            "always_stop_sr": always_stop_sr,
-            "ate": ate,
-            "pred_len": pred_len,
-            "gt_len": gt_len,
-            "len_ratio": float(pred_len) / float(max(gt_len, 1)),
-            "early_stop": float(pred_len <= 1),
+            "worldnav_ate": worldnav_ate,
+            "worldnav_rpe": worldnav_rpe,
+            "frf": frf,
+            "htf": htf,
+            "worldnav_sr": worldnav_sr,
+            "score": score,
             "trajectory_actions": all_actions,
             "predicted_ego_actions": all_ego_actions,
             "trajectory_decoded": all_decoded,
@@ -1292,24 +1285,19 @@ class CustomizeSeq2SeqTrainer(Seq2SeqTrainer):
                     if (
                         isinstance(data, dict)
                         and data.get("trajectory_id") == traj_dirname
-                        and data.get("ate_rpe_backend") == "evo"
                         and isinstance(data.get("trajectory_actions"), list)
                         and all(
                             k in data
                             for k in (
-                                "score",
-                                "frf",
-                                "htf",
-                                "rpe",
+                                "ate",
                                 "rpe_trans",
                                 "rpe_rot",
-                                "sr",
-                                "always_stop_sr",
-                                "ate",
-                                "pred_len",
-                                "gt_len",
-                                "len_ratio",
-                                "early_stop",
+                                "worldnav_ate",
+                                "worldnav_rpe",
+                                "frf",
+                                "htf",
+                                "worldnav_sr",
+                                "score",
                             )
                         )
                     ):
@@ -1409,19 +1397,15 @@ class CustomizeSeq2SeqTrainer(Seq2SeqTrainer):
             print(f"\nFull merged trajectory log ({len(all_trajectories_log)} trajs) saved to: {log_file_path}")
 
         metrics = {
-            f"{metric_key_prefix}_score": _mean_key("score"),
-            f"{metric_key_prefix}_frf": _mean_key("frf"),
-            f"{metric_key_prefix}_htf": _mean_key("htf"),
-            f"{metric_key_prefix}_rpe": _mean_key("rpe"),
+            f"{metric_key_prefix}_ate": _mean_key("ate"),
             f"{metric_key_prefix}_rpe_trans": _mean_key("rpe_trans"),
             f"{metric_key_prefix}_rpe_rot": _mean_key("rpe_rot"),
-            f"{metric_key_prefix}_sr": _mean_key("sr"),
-            f"{metric_key_prefix}_always_stop_sr": _mean_key("always_stop_sr"),
-            f"{metric_key_prefix}_ate": _mean_key("ate"),
-            f"{metric_key_prefix}_pred_len_mean": _mean_key("pred_len"),
-            f"{metric_key_prefix}_gt_len_mean": _mean_key("gt_len"),
-            f"{metric_key_prefix}_len_ratio_mean": _mean_key("len_ratio"),
-            f"{metric_key_prefix}_early_stop_ratio": _mean_key("early_stop"),
+            f"{metric_key_prefix}_worldnav_ate": _mean_key("worldnav_ate"),
+            f"{metric_key_prefix}_worldnav_rpe": _mean_key("worldnav_rpe"),
+            f"{metric_key_prefix}_frf": _mean_key("frf"),
+            f"{metric_key_prefix}_htf": _mean_key("htf"),
+            f"{metric_key_prefix}_worldnav_sr": _mean_key("worldnav_sr"),
+            f"{metric_key_prefix}_score": _mean_key("score"),
             f"{metric_key_prefix}_samples_processed": len(all_trajectories_log),
         }
         self.log(metrics)

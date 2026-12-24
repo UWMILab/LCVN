@@ -1,9 +1,10 @@
 """
-Exact RoboWorld '26 Track 1 metric suite (verbatim formula parity with track1_demonstration.py).
+Navigation evaluation metrics: evo ATE/RPE and WorldNav route/heading/SR/score metrics.
 
-Score = (100 / N) * sum_i { FullRouteFidelity_i * (1 + HeadingTurnFidelity_i) / 2
-                            * [0.70 + 0.10 * SR_i + 0.10 / (1 + ATE_i)
-                               + 0.10 / (1 + RPE_i)] }
+score = (100 / N) * sum_i { frf_i * (1 + htf_i) / 2
+                            * [0.70 + 0.10 * worldnav_sr_i
+                               + 0.10 / (1 + worldnav_ate_i)
+                               + 0.10 / (1 + worldnav_rpe_i)] }
 """
 
 import bisect
@@ -34,8 +35,8 @@ def integrate_ego_trajectory(
     initial_pose: Tuple[float, float, float] = (0.0, 0.0, 0.0),
 ) -> Tuple[List[Tuple[float, float]], List[float]]:
     """
-    Integrate Track 1 ego-frame actions [[dx, dy, dyaw], ...] starting from initial_pose.
-    Note: predicted_yaw is accumulated WITHOUT wrapping to [-pi, pi) to avoid +/-2*pi
+    Integrate ego-frame actions [[dx, dy, dyaw], ...] starting from initial_pose.
+    Note: predicted_yaw is accumulated without wrapping to [-pi, pi) to avoid +/-2*pi
     boundary artifacts in heading_and_turn_fidelity.
     """
     x, y, yaw = float(initial_pose[0]), float(initial_pose[1]), float(initial_pose[2])
@@ -55,19 +56,10 @@ def integrate_ego_trajectory(
     return xy, yaws
 
 
-UNSEEN_SR_MIN_RADIUS = 2.5
-DEFAULT_SR_MIN_RADIUS = 1.5
+SR_MIN_RADIUS = 1.5
 
 
-def get_sr_min_radius(split_name: str) -> float:
-    """Return SR distance floor: 2.5m for val_unseen / validation_unseen, else 1.5m."""
-    norm = str(split_name or "").replace("\\", "/").strip().lower()
-    if norm in ("val_unseen", "validation_unseen") or "/val_unseen/" in norm or "/validation_unseen/" in norm:
-        return UNSEEN_SR_MIN_RADIUS
-    return DEFAULT_SR_MIN_RADIUS
-
-
-def success_rate(predicted_xy, goal_xy, average_step_length, min_radius: float = DEFAULT_SR_MIN_RADIUS):
+def success_rate(predicted_xy, goal_xy, average_step_length, min_radius: float = SR_MIN_RADIUS):
     """Return this episode's binary success result."""
     radius = max(average_step_length, float(min_radius))
     return int(math.dist(predicted_xy[-1], goal_xy[:2]) < radius)
@@ -432,15 +424,15 @@ def composite_score(sr: float, ate: float, rpe: float, frf: float, htf: float) -
     )
 
 
-def evaluate_episode_track1(
+def evaluate_episode_worldnav(
     predicted_xy: Sequence[Tuple[float, float]],
     predicted_yaw: Sequence[float],
     reference_xy: Sequence[Tuple[float, float]],
     reference_yaw: Sequence[float],
     average_step_length: float,
-    min_radius: float = DEFAULT_SR_MIN_RADIUS,
+    min_radius: float = SR_MIN_RADIUS,
 ) -> Dict[str, float]:
-    sr = float(
+    worldnav_sr = float(
         success_rate(
             predicted_xy,
             reference_xy[-1],
@@ -448,20 +440,33 @@ def evaluate_episode_track1(
             min_radius=min_radius,
         )
     )
-    ate = float(absolute_trajectory_error(predicted_xy, reference_xy))
-    rpe = float(relative_pose_error(predicted_xy, reference_xy))
+    worldnav_ate = float(absolute_trajectory_error(predicted_xy, reference_xy))
+    worldnav_rpe = float(relative_pose_error(predicted_xy, reference_xy))
     frf = float(full_route_fidelity(predicted_xy, reference_xy))
     htf = float(
         heading_and_turn_fidelity(predicted_xy, predicted_yaw, reference_xy, reference_yaw)
     )
-    score = float(composite_score(sr, ate, rpe, frf, htf))
+    score = float(composite_score(worldnav_sr, worldnav_ate, worldnav_rpe, frf, htf))
+
+    if len(reference_xy) >= 2 and len(predicted_xy) >= 2:
+        pred_coords = [(float(p[0]), float(p[1]), float(y)) for p, y in zip(predicted_xy, predicted_yaw)]
+        ref_coords = [(float(p[0]), float(p[1]), float(y)) for p, y in zip(reference_xy, reference_yaw)]
+        ate, rpe_trans, rpe_rot = eval_ate_rpe(
+            coords_to_evo_traj(ref_coords), coords_to_evo_traj(pred_coords)
+        )
+    else:
+        ate, rpe_trans, rpe_rot = float("nan"), float("nan"), float("nan")
+
     return {
-        "score": score,
+        "ate": ate,
+        "rpe_trans": rpe_trans,
+        "rpe_rot": rpe_rot,
+        "worldnav_ate": worldnav_ate,
+        "worldnav_rpe": worldnav_rpe,
         "frf": frf,
         "htf": htf,
-        "rpe": rpe,
-        "sr": sr,
-        "ate": ate,
+        "worldnav_sr": worldnav_sr,
+        "score": score,
     }
 
 

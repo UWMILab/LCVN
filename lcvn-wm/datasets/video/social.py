@@ -1,7 +1,7 @@
 # datasets/video/social.py
 """
 Social Navigation dataset for DFoT.
-Supports full-trajectory sampling with single-padded Track 1 ego/world delta condition encoding.
+Supports full-trajectory sampling with single-padded ego/world delta condition encoding.
 """
 
 from pathlib import Path
@@ -21,7 +21,7 @@ class SocialAdvancedVideoDataset(BaseAdvancedVideoDataset):
     Key features:
     - Samples full windows [start_frame:end_frame] (W frames -> W-1 transitions)
     - Single zero-padding [0, 0, 0, 0] prepended at frame 0 in load_cond()
-    - Track 1 SE(2) ego-frame (default) or world-frame [dx, dy, dyaw, dt] computed in float64
+    - SE(2) ego-frame (default) or world-frame [dx, dy, dyaw, dt] computed in float64
     """
 
     _ALL_SPLITS = ["training", "validation", "test"]

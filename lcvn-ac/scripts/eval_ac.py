@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """
-Standalone leak-free Open-Loop Track 1 evaluator for LCVN-AC.
+Standalone leak-free Open-Loop evaluator for LCVN-AC.
 
 - Reconstructs LUMOS from ckpt["hyper_parameters"] (fails loudly on weight mismatch)
 - Uses ONLY initial latent s_0 and CLIP-L/14 instruction embedding / raw_instruction
 - Supports dual --stop-mode {autonomous, oracle_len} (default: autonomous)
 - Zero yaw_0 / n_steps leakage in autonomous mode; pure ego WM passthrough
-- Computes full RoboWorld '26 Track 1 metrics (SR, ATE, RPE, FRF, HTF, Composite Score)
+- Computes evo ATE/RPE (ate, rpe_trans, rpe_rot) and WorldNav metrics (worldnav_ate, worldnav_rpe, frf, htf, worldnav_sr, score)
 """
 
 try:
@@ -45,14 +45,16 @@ for p in (str(_AC_ROOT), str(_WM_ROOT)):
         sys.path.insert(0, p)
 
 from lcvn_ac.behavior_models.lumos import LUMOS
-from lcvn_ac.utils.track1_metrics import (
+from lcvn_ac.utils.metrics import (
+    SR_MIN_RADIUS,
+    absolute_trajectory_error,
     composite_score,
     coords_to_evo_traj,
     eval_ate_rpe,
     full_route_fidelity,
-    get_sr_min_radius,
     heading_and_turn_fidelity,
     integrate_ego_trajectory,
+    relative_pose_error,
     success_rate,
 )
 
@@ -155,15 +157,15 @@ def load_lumos_for_eval(
     return model
 
 
-_TRACK1_SPLIT_MAP = {
+_SPLIT_NAME_MAP = {
     "validation_seen": "val_seen",
     "validation_unseen": "val_unseen",
     "testing": "test",
 }
 
 
-def to_track1_split(split_name: str) -> str:
-    return _TRACK1_SPLIT_MAP.get(split_name, split_name)
+def to_eval_split(split_name: str) -> str:
+    return _SPLIT_NAME_MAP.get(split_name, split_name)
 
 
 def _load_episode_ids(episode_ids_json: Optional[str]):
@@ -223,24 +225,19 @@ def summarize_per_episode_results(
     summary: Dict[str, Any] = {
         "split": split_name,
         "action_frame": "ego",
-        "ate_rpe_backend": "evo",
         "stop_mode": stop_mode,
         "oracle_len_diagnostic": bool(stop_mode == "oracle_len"),
         "episodes": len(per_ep_results),
         "elapsed_sec": float(elapsed_sec),
-        "score": _mean_opt("score"),
-        "frf": _mean_opt("frf"),
-        "htf": _mean_opt("htf"),
-        "rpe": _mean_opt("rpe"),
+        "ate": _mean_opt("ate"),
         "rpe_trans": _mean_opt("rpe_trans"),
         "rpe_rot": _mean_opt("rpe_rot"),
-        "sr": _mean_opt("sr"),
-        "always_stop_sr": _mean_opt("always_stop_sr"),
-        "ate": _mean_opt("ate"),
-        "pred_len_mean": _mean_opt("pred_len"),
-        "gt_len_mean": _mean_opt("gt_len"),
-        "len_ratio_mean": _mean_opt("len_ratio"),
-        "early_stop_ratio": _mean_opt("early_stop"),
+        "worldnav_ate": _mean_opt("worldnav_ate"),
+        "worldnav_rpe": _mean_opt("worldnav_rpe"),
+        "frf": _mean_opt("frf"),
+        "htf": _mean_opt("htf"),
+        "worldnav_sr": _mean_opt("worldnav_sr"),
+        "score": _mean_opt("score"),
     }
     if extra:
         summary.update(extra)
@@ -301,8 +298,8 @@ def evaluate_split(
     submission_records: List[Dict[str, Any]] = []
     submission_ep_indices: List[int] = []
     episode_ids_ref = _load_episode_ids(episode_ids_json)
-    track1_split = to_track1_split(split_dir.name)
-    sr_min_radius = get_sr_min_radius(split_dir.name)
+    eval_split = to_eval_split(split_dir.name)
+    sr_min_radius = SR_MIN_RADIUS
 
     t_start = time.time()
     use_encoded_obs = bool(getattr(model, "use_encoded_obs_for_ac", False))
@@ -462,28 +459,24 @@ def evaluate_split(
                 ate, rpe_trans, rpe_rot = eval_ate_rpe(coords_to_evo_traj(ref_arr), coords_to_evo_traj(pred_arr))
             else:
                 ate, rpe_trans, rpe_rot = float("nan"), float("nan"), float("nan")
+            worldnav_ate = float(absolute_trajectory_error(pred_xy, ref_xy))
+            worldnav_rpe = float(relative_pose_error(pred_xy, ref_xy))
             frf = float(full_route_fidelity(pred_xy, ref_xy))
             htf = float(heading_and_turn_fidelity(pred_xy, pred_yaw, ref_xy, ref_yaw))
-            sr = float(success_rate(pred_xy, ref_xy[-1], avg_step_len, min_radius=sr_min_radius))
-            always_stop_sr = float(success_rate([ref_xy[0]], ref_xy[-1], avg_step_len, min_radius=sr_min_radius))
-            rpe = rpe_trans
-            score = float(composite_score(sr, ate, rpe, frf, htf)) if (math.isfinite(ate) and math.isfinite(rpe)) else float("nan")
-            t1 = {
-                "score": score,
-                "frf": frf,
-                "htf": htf,
-                "rpe": rpe,
+            worldnav_sr = float(success_rate(pred_xy, ref_xy[-1], avg_step_len, min_radius=sr_min_radius))
+            score = float(composite_score(worldnav_sr, worldnav_ate, worldnav_rpe, frf, htf))
+            ep_metrics = {
+                "ate": ate,
                 "rpe_trans": rpe_trans,
                 "rpe_rot": rpe_rot,
-                "sr": sr,
-                "always_stop_sr": always_stop_sr,
-                "ate": ate,
-                "pred_len": float(len(pred_seq)),
-                "gt_len": float(n_steps),
-                "len_ratio": float(len(pred_seq)) / float(max(n_steps, 1)),
-                "early_stop": float(len(pred_seq) <= 1),
+                "worldnav_ate": worldnav_ate,
+                "worldnav_rpe": worldnav_rpe,
+                "frf": frf,
+                "htf": htf,
+                "worldnav_sr": worldnav_sr,
+                "score": score,
             }
-            per_ep_results.append(dict(t1))
+            per_ep_results.append(ep_metrics)
             if save_rollout_traces:
                 rollout_traces.append(
                     {
@@ -539,7 +532,7 @@ def evaluate_split(
             payload["traces"] = rollout_traces
         if export_submission_json:
             payload["submission"] = {
-                "split": track1_split,
+                "split": eval_split,
                 "episodes": submission_records,
             }
             payload["submission_ep_indices"] = submission_ep_indices
@@ -556,7 +549,7 @@ def evaluate_split(
         sub_p.write_text(
             json.dumps(
                 {
-                    "split": track1_split,
+                    "split": eval_split,
                     "episodes": submission_records,
                 }
             )
@@ -566,7 +559,7 @@ def evaluate_split(
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Open-Loop Track 1 evaluation for LCVN-AC")
+    parser = argparse.ArgumentParser(description="Open-Loop evaluation for LCVN-AC")
     parser.add_argument("--ckpt", type=str, default=None, help="Path to LCVN-AC checkpoint")
     parser.add_argument("--split", type=str, default="validation_seen", choices=["validation_seen", "validation_unseen"])
     parser.add_argument("--data-root", type=str, default="../lcvn-wm/data/lcvn")

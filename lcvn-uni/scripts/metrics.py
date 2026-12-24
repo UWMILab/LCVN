@@ -11,31 +11,29 @@ from pytorch_msssim import ssim
 import lpips
 from dreamsim import dreamsim
 
-_TRACK1_METRICS_PATH = (
-    Path(__file__).resolve().parents[2] / "lcvn-ac" / "lcvn_ac" / "utils" / "track1_metrics.py"
+_AC_METRICS_PATH = (
+    Path(__file__).resolve().parents[2] / "lcvn-ac" / "lcvn_ac" / "utils" / "metrics.py"
 )
-_spec = importlib.util.spec_from_file_location("_lcvn_track1_metrics", _TRACK1_METRICS_PATH)
+_spec = importlib.util.spec_from_file_location("_lcvn_ac_metrics", _AC_METRICS_PATH)
 if _spec is None or _spec.loader is None:
-    raise ImportError(f"Unable to load track1_metrics from {_TRACK1_METRICS_PATH}")
-_track1_metrics = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(_track1_metrics)
+    raise ImportError(f"Unable to load metrics from {_AC_METRICS_PATH}")
+_ac_metrics = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_ac_metrics)
 
-DEFAULT_SR_MIN_RADIUS = _track1_metrics.DEFAULT_SR_MIN_RADIUS
-EPS = _track1_metrics.EPS
-GAUSS_W = _track1_metrics.GAUSS_W
-GAUSS_X = _track1_metrics.GAUSS_X
-UNSEEN_SR_MIN_RADIUS = _track1_metrics.UNSEEN_SR_MIN_RADIUS
-absolute_trajectory_error = _track1_metrics.absolute_trajectory_error
-composite_score = _track1_metrics.composite_score
-coords_to_evo_traj = _track1_metrics.coords_to_evo_traj
-eval_ate_rpe = _track1_metrics.eval_ate_rpe
-evaluate_episode_track1 = _track1_metrics.evaluate_episode_track1
-full_route_fidelity = _track1_metrics.full_route_fidelity
-get_sr_min_radius = _track1_metrics.get_sr_min_radius
-heading_and_turn_fidelity = _track1_metrics.heading_and_turn_fidelity
-integrate_ego_trajectory = _track1_metrics.integrate_ego_trajectory
-relative_pose_error = _track1_metrics.relative_pose_error
-success_rate = _track1_metrics.success_rate
+EPS = _ac_metrics.EPS
+GAUSS_W = _ac_metrics.GAUSS_W
+GAUSS_X = _ac_metrics.GAUSS_X
+SR_MIN_RADIUS = _ac_metrics.SR_MIN_RADIUS
+absolute_trajectory_error = _ac_metrics.absolute_trajectory_error
+composite_score = _ac_metrics.composite_score
+coords_to_evo_traj = _ac_metrics.coords_to_evo_traj
+eval_ate_rpe = _ac_metrics.eval_ate_rpe
+evaluate_episode_worldnav = _ac_metrics.evaluate_episode_worldnav
+full_route_fidelity = _ac_metrics.full_route_fidelity
+heading_and_turn_fidelity = _ac_metrics.heading_and_turn_fidelity
+integrate_ego_trajectory = _ac_metrics.integrate_ego_trajectory
+relative_pose_error = _ac_metrics.relative_pose_error
+success_rate = _ac_metrics.success_rate
 
 
 class ImageMetricsCalculator:

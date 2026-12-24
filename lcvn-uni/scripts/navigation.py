@@ -45,7 +45,7 @@ class NavigationDataset(datasets.GeneratorBasedBuilder):
         NavigationConfig(
             name="processed_navigation",
             version="2.0.0",
-            description="Refactored navigation dataset (Track 1 ego frame, k=2 context).",
+            description="Refactored navigation dataset (ego frame, k=2 context).",
             tasks=["navigation_simulation"],
             modes=["instruction_navigation", "task_level_evaluation"],
             data_dir="go_stanford",
